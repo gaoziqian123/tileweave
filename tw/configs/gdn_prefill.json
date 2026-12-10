@@ -1,0 +1,5 @@
+{
+  "workers": {"name": "workers", "value": 6},
+  "tensors": {"gates": {"dtype": "float32", "shape": ["tokens", "32"]}, "betas": {"dtype": "float32", "shape": ["tokens", "32"]}},
+  "tiles": {"hb": {"size": 6}, "c": {"size": 64}}
+}

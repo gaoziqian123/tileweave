@@ -1,0 +1,29 @@
+{
+  "tensors": {
+    "X": "float16",
+    "Wp": {
+      "dtype": "float16",
+      "layout": "B32"
+    },
+    "Y": "float32"
+  },
+  "tiles": {
+    "mr": {
+      "name": "BR",
+      "size": 480
+    },
+    "chunk": {
+      "name": "BC",
+      "size": 128
+    }
+  },
+  "workers": {
+    "name": "workers",
+    "value": 6
+  },
+  "prefetch": {
+    "B": {
+      "distance": 2
+    }
+  }
+}

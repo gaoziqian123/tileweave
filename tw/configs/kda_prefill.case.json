@@ -1,0 +1,5 @@
+{"specs": {"q": {"shape": [960, 32, 128], "dtype": "float32"}, "k": {"shape": [960, 32, 128], "dtype": "float32"},
+           "v": {"shape": [960, 32, 128], "dtype": "float32"}, "g": {"shape": [960, 32, 128], "dtype": "float32"},
+           "beta": {"shape": [960, 32], "dtype": "float32"}, "s0": {"shape": [32, 128, 128], "dtype": "float32"},
+           "o": {"shape": [960, 32, 128], "dtype": "float32"}, "s1": {"shape": [32, 128, 128], "dtype": "float32"}},
+ "params": {"tokens": 960, "heads": 32, "phase_marks": false, "trace_buffers": false}}
