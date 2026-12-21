@@ -32,6 +32,43 @@ path around the compiler.
 | `tw/configs/` | per-kernel configuration (block sizes, thread count, prefetch distance) |
 | `tw/tests/` | pass tests, constructed inputs that exercise the rules, and the expected output of seven kernels |
 
+## In-block derivation
+
+`tw_derive/` fills the vector blocks themselves without an LLM and without
+hand-written rewrite rules. The input is the block's equations and tensor
+formats; the variant space of the in-block code (state kept or recomputed,
+pass order, rows per bundle, column groups, thread split, 32-bit pairing, lane
+broadcast, caller-level hoisting and fusion) is derived from the dependence
+graph of the equations, the monoid and identity laws of the operations, and
+the index-bit maps (over F2) of the data formats. The Hexagon layer
+(`tw_derive/device_hexagon.py`) supplies facts only (register width and count,
+format bit maps, stack budget), each with a reason; it holds no rules. The
+variants are screened before any compile (register bound, one variant per
+identical estimate, Pareto front of the estimated time with a 10% margin, at
+most 20), rendered to HexTile code by `tw_gen/gen.py`, checked on the host
+against an independent FP64 reference with normal and stress inputs, and the
+fastest is picked from device measurements.
+
+![derived in-block lowering](docs/derive-flow-en.png)
+
+| Path | Contents |
+|---|---|
+| `tw_front/lang.py`, `tw_front/blocks.py` | input frontend: a block as a Python function of equations (parsed, not executed) |
+| `tw_gen/problems.py` | the same inputs as data (equations, axes, tensor formats, state) |
+| `tw_derive/graph.py` | dependence graph, carried state, independence |
+| `tw_derive/facts.py`, `tw_derive/layout.py` | algebraic laws; layouts as bit maps |
+| `tw_derive/derive.py`, `tw_derive/caller.py` | variant space; caller-level hoisting, stack check, fusion |
+| `tw_derive/screen.py` | screening before compile |
+| `tw_gen/gen.py` | renderer to HexTile code |
+| `tw_gen/check_host.py`, `tw_derive/hostcheck.py` | host checks (ggml NMSE rule) |
+
+On a Snapdragon 8 Elite (Hexagon v79) the derived picks match the earlier
+rule-based generator: whole-kernel time ratio 0.9975 for causal FlashAttention
+prefill and 1.0004 for Gated DeltaNet prefill (geometric mean over three
+shapes). Host checks need `TILELANG_ROOT`; the block build
+(`tw_gen/build_block.sh`) and the object scan (`tw_gen/spill.py`) read the
+Hexagon SDK paths from the environment variables listed in those files.
+
 ## Use
 
 Generating a kernel needs only Python 3:
