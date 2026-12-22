@@ -17,9 +17,8 @@ worker: same head index), two matrix blocks by the serial order (one matrix job)
 DMA of the vector blocks is part of the block (fetch joined before the use, stores joined at the end of the job: the runtime flushes a worker's DMA
 when its job ends).  time() sums the steps: max(vector work of the busiest worker, concurrent matrix work) + the price of one step, plus the window
 blocks and the fixed part.  No block name, operator or shape appears here.
-usage: python3 lag.py <program.py> [--out solve.json]
+usage: python3 lag.py <examples/case.py> [--out solve.json]
 """
-import importlib.util
 import itertools
 import json
 import math
@@ -27,15 +26,16 @@ import sys
 import time as clock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import serial_front  # noqa: E402
+
 RESOLUTION = 0.005                   # plans within 0.5 % of the fastest model time tie; the tie goes to the smallest footprint, then to the plan
                                      # with the fewest fields changed from the core plan
 
 
 def load(path):
-    spec = importlib.util.spec_from_file_location("lag_" + Path(path).stem, path)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    """path: examples/<case>.py; the tables of its serial program and its cost model (schedules/<case>.py)"""
+    return serial_front.load(path, "lag")
 
 
 def name(r):

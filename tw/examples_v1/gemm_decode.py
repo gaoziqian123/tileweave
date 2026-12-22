@@ -14,7 +14,7 @@ ROW = H.layout.row_major()
 def gemv_worker(tid, nworkers, X, W, Y, weight_cache, N, K):
     band = H.align_up(H.ceildiv(N, nworkers), 2)
     first, last = H.min(tid * band, N), H.min((tid + 1) * band, N)
-    # 8行一组整块 DMA：2 个槽位双缓冲，计算第 g 组时第 g+1 组在途。
+    # whole-group DMA of 8 rows: 2 slots, double buffered; group g + 1 is in flight while group g is computed.
     ready = H.alloc_ticket_array(2, engine="dma")
     for group in H.serial(0, H.min(2, H.ceildiv(last - first, 8))):
         start = first + group * 8

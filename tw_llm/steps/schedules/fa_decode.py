@@ -1,8 +1,5 @@
-"""FA decode (one query token, GQA) as a ring serial program (batch B, 2026-12-21), the HMX form of fa_decode_v3 (mode 5, hmx_stream).
-Serial meaning (the coordinator runs the loop; every vector block inside is spread over the 6 workers, its price is for all of them):
-    for kh in kv heads:  for each KV block of BC rows:  k, v, mask = fetch(block);  layout_v, tr_kn (derived), HMX q k^T, csm_max / fad_max,
-                         csm_sum / fad_exp (derived), HMX p v;   after the last block of a head: fad_norm (derived) -> output rows
-item = one (kv head, KV block); a plan chooses the block length BC (= the "block length per shape" of the core row) and the K / V ring (depth, lead).
+"""Cost model of FA decode for the ring solver (tw_llm/steps/ring.py); the serial program, its blocks and equations: examples/fa_decode.py.
+Runs through serial_front.load() in the namespace of the tables of the serial program (STORES / STORE_FROM_FETCH come from there).
 Prices (estimates, not measured): per block 4 work_run dispatches + 2 HMX submits and waits (calib-H fa coordinator terms); per KV row 0.004 µs of
 vector work (K transpose, V layout, column softmax, all workers) and 2 x 4 / 32 HMX tiles (calib-H matrix:hmx_tile); DMA 0.5 KiB per KV row (K and V)
 + the mask row.  On chip: the buffers of the hmx_decode record (kernel.py hmx_decode, mode 5, csm 2), checked against the core artifacts."""
@@ -11,7 +8,6 @@ SHAPES = [dict(KV=kv, H=h, KVH=kvh) for kv, h, kvh in ((512, 32, 8), (960, 32, 8
                                                      (2048, 16, 8), (4096, 16, 8), (1024, 24, 8), (4096, 24, 8), (1024, 12, 2), (4096, 12, 2))]   # FQ0..FQ12
 WORKERS = 6
 DEPTHS = (1, 2, 3)
-STORES = ("sync",)                      # no per-block DMA store (the output rows are written once per head by fad_norm)
 PARAMS = {"BC": lambda s: sorted({min(s["KV"], b) for b in (256, 512, 1024, 2048, 4096)})}
 CAL = dict(dispatch=0.30339265738558435, hmx_submit=0.38400978910408157, hmx_wait=0.011054755580618508, hmx_tile=0.0024875318464555834, call=2.152824569816757)
 ITEMS = lambda s, p: s["KVH"] * math.ceil(s["KV"] / p["BC"])

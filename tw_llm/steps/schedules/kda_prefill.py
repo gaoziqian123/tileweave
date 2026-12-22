@@ -1,32 +1,14 @@
-"""KDA prefill (chunk 64) as a lag-pipeline serial program (batch C of sched-allops, 2026-12-21).  Solver: steps/lag.py (with stride).
+"""Cost model and the code of a plan of KDA prefill for the lag solver (tw_llm/steps/lag.py, with stride); the serial program, its blocks,
+buffers and equations: examples/kda_prefill.py.  Runs through serial_front.load() in the namespace of the tables of the serial program
+(ORDER, ENGINE, READS, WRITES, BUFFERS).
 kernel() (dev-ssd-kda-20261222) writes the outer schedule of a plan of the code form (PLANS) into the block text of the batch-2 derived kernel;
 the core plan (tail split) keeps the core outer of that text unchanged.
-
-Serial meaning, per item = (chunk c, group of up to 6 heads, one head per worker):
-    1 A   fetch q k v g beta (DMA), G = cumsum g (kda_g), gated operands (kda_a, kda_l, kda_rk: derived), packing (hand), diagonal blocks (hand)
-    2 H1  P = bkg S^T, O_inter = qg S^T, A_qk / A_kk off-diagonal, T_10 (matrix, hmx_submit; transpose_rhs, row_bytes)
-    3 B   R = beta v - P (kda_r: derived)
-    4 H2  v_new = T R (matrix)
-    5 C   v_new -> weight tiles (hand) and v_new^T (tr_kn: derived)
-    6 H3  O_intra = A_qk v_new, dS = v_new^T kd (matrix)
-    7 D   O = s (O_inter + O_intra), store O (kda_o: derived); S = S e^G_C + dS (kda_s: derived); S^T tiles for the next chunk (row_half, tr_kn)
-    per batch of resident heads: S0 in / S1 out (phase_init / phase_final)
-Carried per head: the state s and its tiles scol ("head" buffers): item i + P (same heads, next chunk) reads what item i wrote; P = resident groups.
 Core (tilelang/examples/hexagon/kda_prefill/kernel.py:500-580, frozen): 6 resident heads (P = 1), per chunk 4 work_runs and 3 HMX batches each waited
 right away (stride 4: A | H1 after | B | H2 after | C | H3 after | D), and the tail split of a partial batch (phase_a_split).
 """
 import math
 
-ORDER = ["A", "H1", "B", "H2", "C", "H3", "D"]
-ENGINE = {"A": "vector", "H1": "matrix", "B": "vector", "H2": "matrix", "C": "vector", "H3": "matrix", "D": "vector"}
-SLOT = ["v", "g", "beta", "qg_t", "bkg_t", "kd_ct", "lq_t", "lk_t", "rk_ct", "aqk_t", "t_t", "akk10_t", "x_t", "negt11_t", "p_t", "ointer_t", "r_ct",
-        "vnew_t", "vnew_ct", "vnewt_t", "ointra_t", "ds_t"]
-READS = {"A": [], "H1": ["bkg_t", "qg_t", "scol@prev", "lq_t", "rk_ct", "lk_t", "t_t", "negt11_t", "aqk_t"], "B": ["p_t", "beta", "v"], "H2": ["t_t", "r_ct"],
-         "C": ["vnew_t"], "H3": ["aqk_t", "vnew_ct", "vnewt_t", "kd_ct"], "D": ["ointer_t", "ointra_t", "g", "ds_t", "s@prev"]}
-WRITES = {"A": ["v", "g", "beta", "qg_t", "bkg_t", "kd_ct", "lq_t", "lk_t", "rk_ct", "aqk_t", "t_t", "negt11_t"],
-          "H1": ["p_t", "ointer_t", "aqk_t", "akk10_t", "x_t", "t_t"], "B": ["r_ct"], "H2": ["vnew_t"], "C": ["vnew_ct", "vnewt_t"], "H3": ["ointra_t", "ds_t"],
-          "D": ["s", "scol"]}
-BUFFERS = {**{w: "slot" for w in SLOT}, "s": "head", "scol": "head"}
+SLOT = [w for w, x in BUFFERS.items() if x == "slot"]          # the slot buffers of one item, in declaration order
 WORKERS = 6
 # bytes per head (the batch-2 derived kernel record, dev-derive-allops2-20261221/kda_prefill/kernel/kernel.py): slot buffers, head buffers, worker temps
 SLOT_BYTES, HEAD_BYTES, TEMP_BYTES = 309504, 98304, 459904
@@ -189,7 +171,7 @@ def kernel(derived_text, plan, shape_tag=""):
     assert _code_form(plan), plan
     t = derived_text
     G = plan["groups"]
-    t = t.replace('"""BATCH 2', f'"""LAG PLAN (tileweave/tw_llm/steps/lag_programs/kda.py kernel(), dev-ssd-kda-20261222): outer schedule from '
+    t = t.replace('"""BATCH 2', f'"""LAG PLAN (tileweave/tw_llm/steps/schedules/kda_prefill.py kernel(), dev-ssd-kda-20261222): outer schedule from '
                   f'{json.dumps({k: plan[k] for k in ("stride", "groups", "order")}, sort_keys=True)} {shape_tag}.\nBATCH 2', 1)
     assert t.count("\nSTACK = ") == 1
     t = t.replace("\nSTACK = ", f"\nGROUPS = {G}          # resident head groups (lag plan); item buffers hold GROUPS * 6 heads\nSTACK = ", 1)
@@ -254,7 +236,7 @@ def kernel(derived_text, plan, shape_tag=""):
     e = t.index("    H.drain()", a)
     Rs = {P: BATCH_STRIDE(shape, plan, P) for P in range(1, G + 1)}
     L = [f"    # lag plan (tileweave/tw_llm/steps/lag.py): {json.dumps({k: plan[k] for k in ('off', 'after', 'order', 'slots', 'groups', 'stride')}, sort_keys=True)}",
-         f"    # stride per batch with P items per chunk (lag_programs/kda.BATCH_STRIDE): {json.dumps(Rs)}",
+         f"    # stride per batch with P items per chunk (schedules/kda_prefill.BATCH_STRIDE): {json.dumps(Rs)}",
          "    W = H.min(workers, heads)", "    n_chunks = tokens // 64", "    h0 = H.scalar(\"int32\", 0)", "    if phase_marks:", "        H.profile_mark(0)",
          "    while h0 < heads:", "        nb = H.min(heads - h0, GROUPS * W)", "        P = (nb + W - 1) // W", f"        R = {Rs[1]}"]
     for P in range(2, G + 1):

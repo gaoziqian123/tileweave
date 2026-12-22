@@ -13,15 +13,17 @@ the number of workers streaming at once (they share the DDR bandwidth); compute 
 of tw_llm/to_solver.py (dev-hw-calib-20261215 calib-H: transfer:dma_kib, transfer:job, coordinator:dma_submit, coordinator:dma_wait).
 solve() enumerates every (D, L, store, params) that fits on chip and is legal, ranks by the model; plans within RESOLUTION of the fastest tie and
 the tie goes to the smallest on-chip footprint.  No block name, operator or shape appears here.
-usage: python3 ring.py <program.py> [--out solve.json]
+usage: python3 ring.py <examples/case.py> [--out solve.json]
 """
-import importlib.util
 import itertools
 import json
 import math
 import sys
 import time as clock
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import serial_front  # noqa: E402
 
 CAL = json.loads((Path(__file__).resolve().parents[2] / "calib/calib-H.json").read_text())["fa"]
 DMA_KIB, DMA_JOB, SUBMIT, WAIT = CAL["transfer:dma_kib"], CAL["transfer:job"], CAL["coordinator:dma_submit"], CAL["coordinator:dma_wait"]
@@ -30,10 +32,8 @@ RESOLUTION = 0.005                   # plans within 0.5 % of the fastest model t
 
 
 def load(path):
-    spec = importlib.util.spec_from_file_location("ring_" + Path(path).stem, path)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    """path: examples/<case>.py; the tables of its serial program and its cost model (schedules/<case>.py)"""
+    return serial_front.load(path, "ring")
 
 
 def plans(m, shape):

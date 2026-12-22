@@ -1,5 +1,5 @@
 """Serial program (dependences) + block records (LLM) + calibration (hardware) -> input of tw_opt/joint.py -> schedule.
-usage: python3 to_solver.py blocks.json [--shape S=960,H=32,KVH=8 ...] [--calib calib-H.json] [--skeleton fa_serial.py] [--out plan.json]
+usage: python3 to_solver.py blocks.json [--shape S=960,H=32,KVH=8 ...] [--calib calib-H.json] [--skeleton ../examples/fa_prefill.py] [--out plan.json]
        [--load name] [--assume prices.json]
 
 No block name and no operator appears here.  What the rules below cannot derive is stated by the human in the skeleton:
@@ -481,7 +481,7 @@ MIXED = mixed()
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("blocks")
-    a.add_argument("--skeleton", default=C.HERE / "fa_serial.py")
+    a.add_argument("--skeleton", default=C.HERE.parent / "examples/fa_prefill.py")
     a.add_argument("--calib")
     a.add_argument("--shape", nargs="*", help="S=960,H=32,KVH=8")
     a.add_argument("--out")

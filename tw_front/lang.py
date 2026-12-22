@@ -40,7 +40,7 @@ import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tw_gen"))
-from problems import T  # noqa: E402
+from problem_types import T  # noqa: E402
 
 __all__ = ["block", "translate", "rows", "cols", "fact", "scalar", "const", "absent", "BlockError",
            "Tile", "Row", "Vec", "Diag", "State", "f16", "f32"]
@@ -51,6 +51,8 @@ FORMATS = {"Row": "row", "Tile": "tile", "Vec": "vec", "Diag": "diag"}
 CALLS = {"where": 3, "max": 2, "exp2": 1, "max_j": 1, "sum_j": 1,
          "exp": 1, "log": 1, "half": 1, "wide": 1, "sum_i": 1, "max_i": 1, "cumsum_i": 1}     # 2026-12-21 derive-allops2: e^x, ln x (float32), float16 rounding, over i
 CALLS["rsqrt"] = 1          # 2026-12-22 qwen35-ops-a: 1 / sqrt(x), float32 (tw_derive device_hexagon RSQRT_FORM)
+CALLS["min"] = 2            # min(a, b), as max
+AXES = ("i", "j")           # the row and the column index of an element, usable in a condition of where (e.g. where(i > j, x, 0))
 BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div)
 
 
@@ -119,6 +121,7 @@ class _Tr:
     def __init__(s, b):
         s.b = b
         src = textwrap.dedent(inspect.getsource(b.fn))
+        s.src = src.splitlines()
         s.f = ast.parse(src).body[0]
 
     def err(s, node, msg):
@@ -216,7 +219,7 @@ class _Tr:
                     return x
                 if x.id in env:
                     return ast.copy_location(ast.Name(env[x.id], ast.Load()), x)
-                if x.id == "inf":
+                if x.id == "inf" or x.id in AXES:
                     return x
                 v = s.b.env.get(x.id)
                 if x.id in KNOWN or isinstance(v, Const):
@@ -224,6 +227,17 @@ class _Tr:
                     return x
                 s.err(x, f"unknown name `{x.id}` (not a parameter, an earlier assignment, a constant (log2e, name = const(v)) or inf)")
         return Ren().visit(n)
+
+    def text(s, st, v, env, consts):
+        """the equation text of value v of statement st; outer parentheses written around the whole value are kept"""
+        e = ast.unparse(s.expr(v, env, consts))
+        line = s.src[v.lineno - 1]
+        k = v.col_offset - 1
+        while k >= 0 and line[k] == " ":
+            k -= 1
+        if k >= 0 and line[k] == "(" and line[:k].rstrip().endswith("=") and not e.startswith("("):
+            e = f"({e})"
+        return e
 
     # -- the block
     def run(s):
@@ -278,7 +292,7 @@ class _Tr:
                     new = t + "2"
                     while new in env.values() or new in params or new in locals_:
                         new += "_"
-                    eqs.append(f"{new} = {ast.unparse(s.expr(v, env, consts))}")
+                    eqs.append(f"{new} = {s.text(st, v, env, consts)}")
                     locals_[new] = st
                 newstate[t] = new
                 env[t] = new
@@ -287,7 +301,7 @@ class _Tr:
                 s.err(st, f"`{t}` is an input parameter; it cannot be assigned")
             if t in locals_ or t in env:
                 s.err(st, f"`{t}` is assigned twice (only states may be reassigned)")
-            eqs.append(f"{t} = {ast.unparse(s.expr(v, env, consts))}")
+            eqs.append(f"{t} = {s.text(st, v, env, consts)}")
             locals_[t], env[t] = st, t
             if spec is not None:
                 outs[t] = spec
@@ -363,7 +377,7 @@ class _Tr:
         args = buffers + ([b.temp[0]] if b.temp else []) + list(s.scalars) + lengths + ctime + layouts + list(facts)
         out = dict(eqs="\n".join(eqs), consts=consts, axes=dict(i=(i.length, None, i.multiple), j=(j.length, j.pad_to, j.multiple)), facts=facts,
                    runtime=runtime, signature=f"def {b.name}(tid, nworkers, {', '.join(args)}):", tensors=tensors,
-                   state=dict(newstate), temp=tuple(b.temp) if b.temp else None)
+                   state={k: newstate[k] for k in params if k in newstate}, temp=tuple(b.temp) if b.temp else None)
         if b.le:                                    # premise of the caller: input a <= input b at every place (graph.le_facts, R8)
             for a_, b_ in b.le:
                 if a_ not in tensors or b_ not in tensors:

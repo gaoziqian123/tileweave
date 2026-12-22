@@ -1,7 +1,8 @@
-"""Checks of the frontend (run with python -B; works on a copy of tw_derive / tw_gen / tw_front in a temp dir).
-  1. translate(blocks.X) == problems.P[X] for every problem that blocks.py writes in the frontend style (deep equality; differences listed), and derive_variants + render of both dicts are identical
+"""Checks of the frontend (run with python -B; works on a copy of tw_derive / tw_gen / tw_front / examples / tests in a temp dir).
+  1. tw_gen/problems.P, built from the @block equations of examples/*.py, == the hand-written problem dicts of tests/golden/problems.json
+     (deep equality; the equation text without a trailing newline), and for every problem whose equation text is not identical,
+     derive_variants + render of both dicts are identical
   2. deliberately wrong blocks give a BlockError naming the file line
-  3. line counts of blocks.py and of the same entries in problems.py
 usage: python -B test_front.py <out dir>          writes summary.json"""
 import hashlib
 import json
@@ -16,7 +17,7 @@ SRC = HERE.parent
 
 def copy_tree():
     tmp = Path(tempfile.mkdtemp(prefix="tw_front_"))
-    for d in ("tw_derive", "tw_gen", "tw_front"):
+    for d in ("tw_derive", "tw_gen", "tw_front", "examples", "tests"):
         shutil.copytree(SRC / d, tmp / d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     return tmp
 
@@ -107,16 +108,23 @@ def wrong_blocks(tmp):
     return res
 
 
-def line_counts(tmp):
-    code = lambda ls: [l for l in ls if l.strip() and not l.strip().startswith("#")]
-    b = (tmp / "tw_front" / "blocks.py").read_text().splitlines()
-    p = (tmp / "tw_gen" / "problems.py").read_text().splitlines()
-    start = next(n for n, l in enumerate(p) if l.startswith("LOG2E"))         # after the docstring and T: LOG2E, ONLINE, online(), P
-    bdoc = next(n for n, l in enumerate(b) if l.startswith("from __future__"))
-    pe, be = p[start:], b[bdoc:]
-    return dict(blocks_py_total=len(b), blocks_py_code=len(code(be)), blocks_py_chars=sum(len(l) for l in code(be)),
-                problems_py_entries_code=len(code(pe)), problems_py_entries_chars=sum(len(l) for l in code(pe)),
-                note="code = non-blank, non-comment lines; problems.py counted from LOG2E (the 8 entries with their helpers ONLINE / online()), blocks.py from its imports")
+def golden(tmp, T):
+    """the hand-written problem dicts, decoded from tests/golden/problems.json"""
+    sys.path.insert(0, str(tmp / "tests"))
+    import canon
+
+    def build(x):
+        if isinstance(x, tuple) and len(x) == 2 and x[0] == "T" and isinstance(x[1], dict):
+            return T(**{k: build(v) for k, v in x[1].items()})
+        if isinstance(x, dict):
+            return {k: build(v) for k, v in x.items()}
+        if isinstance(x, tuple):
+            return tuple(build(v) for v in x)
+        if isinstance(x, list):
+            return [build(v) for v in x]
+        return x
+    g = json.loads((tmp / "tests/golden/problems.json").read_text())
+    return {k: {f: build(canon.decode(v)) for f, v in fields} for k, fields in g.items()}
 
 
 def main(outd):
@@ -125,38 +133,30 @@ def main(outd):
     tmp = copy_tree()
     for d in ("tw_derive", "tw_gen", "tw_front"):
         sys.path.insert(0, str(tmp / d))
-    import blocks
     import derive
     import gen
-    import lang
     import space
-    from problems import P
-    eq, ok = {}, True
-    missing = [k for k in P if not hasattr(blocks, k)]          # problems with no frontend form in blocks.py (data only in problems.py)
-    for k, p in P.items():
-        if k in missing:
-            continue
-        q = lang.translate(getattr(blocks, k))
-        diff = {f: dict(problems=repr(p[f]), front=repr(q[f])) for f in p if p[f] != q[f]}
-        extra = sorted(set(q) - set(p))
-        sp, srcp = space_of(space, gen, derive, p)
-        sq, srcq = space_of(space, gen, derive, q)
-        same_space = sp == sq and srcp == srcq
-        eqs_strip = p["eqs"].strip() == q["eqs"].strip()
-        r = dict(exact=q == p and not extra, differing_fields=sorted(diff), diff=diff, extra_fields=extra,
-                 tensor_order_same=list(p["tensors"]) == list(q["tensors"]), eqs_equal_after_strip=eqs_strip,
-                 derive_render_identical=same_space, problems=sp, front=sq)
-        ok &= (r["exact"] or (set(diff) <= {"eqs"} and eqs_strip)) and same_space and r["tensor_order_same"]
+    from problems import ORIGIN, P, T
+    G = golden(tmp, T)
+    eq, ok = {}, set(P) == set(G)
+    for k, g in G.items():
+        p = P[k]
+        diff = sorted(f for f in set(p) | set(g) if p.get(f) != g.get(f))
+        r = dict(example=ORIGIN[k], exact=not diff, differing_fields=diff, eqs_equal_after_strip=p["eqs"].rstrip("\n") == g["eqs"].rstrip("\n"),
+                 tensor_order_same=list(p["tensors"]) == list(g["tensors"]))
+        if diff:
+            sp, srcp = space_of(space, gen, derive, p)
+            sg, srcg = space_of(space, gen, derive, g)
+            r.update(derive_render_identical=sp == sg and srcp == srcg, front=sp, golden=sg)
+        ok &= (r["exact"] or (diff == ["eqs"] and r["eqs_equal_after_strip"] and r["derive_render_identical"])) and r["tensor_order_same"]
         eq[k] = r
-        print(f"{k:15s} exact={r['exact']!s:5s} diff={sorted(diff)} derived={sp['derived']} rendered={sp['rendered']} identical={same_space}")
+        print(f"{k:15s} {ORIGIN[k]:24s} exact={r['exact']!s:5s} diff={diff}" + (f" render identical={r['derive_render_identical']}" if diff else ""))
     wr = wrong_blocks(tmp)
     for k, r in wr.items():
         print(f"error {k:24s} ok={r['ok']}  {r['message']}")
     ok &= all(r["ok"] for r in wr.values())
-    lc = line_counts(tmp)
-    print("lines", lc)
-    summary = dict(pass_=bool(ok), no_frontend_form=missing, python=sys.version.split()[0], tmp_copy=str(tmp), equality=eq, errors=wr, lines=lc,
-                   sources_tested_copy={n: sha((tmp / n).read_text()) for n in ("tw_front/lang.py", "tw_front/blocks.py", "tw_front/test_front.py", "tw_gen/problems.py",
+    summary = dict(pass_=bool(ok), problems=len(P), python=sys.version.split()[0], tmp_copy=str(tmp), equality=eq, errors=wr,
+                   sources_tested_copy={n: sha((tmp / n).read_text()) for n in ("tw_front/lang.py", "tw_front/test_front.py", "tw_gen/problems.py",
                                                                     "tw_gen/gen.py", "tw_derive/derive.py", "tw_derive/graph.py", "tw_derive/space.py")})
     summary["pass"] = summary.pop("pass_")
     (outd / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")

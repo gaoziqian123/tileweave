@@ -1,14 +1,11 @@
-"""GEMM decode (y = W x, M = 1) as a ring serial program (batch B, 2026-12-21).
-Serial meaning, per worker w (a band of ~N/6 weight rows, even):
-    for g in groups of `rows` rows of the band:   w_g = fetch(W[g]);  y[g] = gd_dot(w_g, x)      (gd_dot: derived block, dev-derive-allops-20261221)
-x is fetched once before the loop (fixed cost).  No DMA store: the results are written by the worker (part of the compute price).
+"""Cost model of GEMM decode for the ring solver (tw_llm/steps/ring.py); the serial program, its blocks and equations: examples/gemm_decode.py.
+Runs through serial_front.load() in the namespace of the tables of the serial program (STORES / STORE_FROM_FETCH come from there).
 Prices (estimates, not measured): gd_dot 0.012 µs per KiB of weights (HVX fp16 multiply-add + row reduce, ~8 vectors per KiB) + 0.01 µs per row
 for the result; per call: coordinator:call + one work_run dispatch (calib-H fa)."""
 import math
 SHAPES = [dict(N=n, K=k) for n, k in ((2048, 2048), (6144, 2048), (2048, 6144), (4096, 2560), (9728, 2560), (2560, 9728), (4096, 4096), (12288, 4096), (8960, 1536))]   # GD0..GD8 of the core row
 WORKERS = 6
 DEPTHS = (1, 2, 3)
-STORES = ("sync",)                    # no DMA store
 PARAMS = {"rows": (4, 8, 16, 32)}
 CALL, DISPATCH = 2.152824569816757, 0.30339265738558435
 band = lambda s: 2 * math.ceil(math.ceil(s["N"] / WORKERS) / 2)

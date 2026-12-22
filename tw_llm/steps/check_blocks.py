@@ -1,4 +1,4 @@
-"""The buffers a block's code touches (b.<name>) against the reads / writes of the serial program.   usage: python3 check_blocks.py <serial program.py>
+"""The buffers a block's code touches (b.<name>) against the reads / writes of the serial program.   usage: python3 check_blocks.py <examples/case.py[:variant]>
 A name in the code that the serial program does not list is an error (the plan check would not see that dependence); a listed name the code
 does not touch is reported (it only makes the schedule stricter).  Matrix blocks: dst= is a write, lhs= / rhs= reads; vector blocks: the names
 inside H.store_vector / zip_store / tile_store / convert_layout(dst) / pack targets are not told apart from reads, so only the union is checked."""

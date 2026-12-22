@@ -12,7 +12,7 @@ def run(name, **changes):
     config = json.loads((ROOT / "configs" / f"{name}.json").read_text())
     config.update(changes)
     out = Path(tempfile.mkdtemp())
-    build.generate(ROOT / "examples" / f"{name}.py", config, out)
+    build.generate(ROOT / "examples_v1" / f"{name}.py", config, out)
     return {p.stem: (json.loads(p.read_text()) if p.suffix == ".json" else p.read_text()) for p in out.iterdir()}
 
 
@@ -56,13 +56,13 @@ def test_no_overlap_when_depth_is_zero():
     config = json.loads((ROOT / "configs/gemm_prefill.json").read_text())
     config["tiles"]["chunk"]["overlap"] = 0
     out = Path(tempfile.mkdtemp())
-    build.generate(ROOT / "examples/gemm_prefill.py", config, out)
+    build.generate(ROOT / "examples_v1/gemm_prefill.py", config, out)
     storage_report = json.loads((out / "storage.json").read_text())
     assert {b["name"]: b["slots"] for b in storage_report["buffers"]}["C"] == 1
 
 
 def test_too_few_slots_is_detected():
-    prog = parse_pass.parse(ROOT / "examples/gemm_prefill.py")
+    prog = parse_pass.parse(ROOT / "examples_v1/gemm_prefill.py")
     config = json.loads((ROOT / "configs/gemm_prefill.json").read_text())
     tensors = {k: {"dtype": v} for k, v in config["tensors"].items()}
     deps = deps_pass.analyze(prog, "workers", tensors)
@@ -247,7 +247,7 @@ def stream(tid, nworkers, b):
 
 def variant(name, edits=(), off=(), **changes):
     """Generate from an example with text edits [(old, new)], rules switched off and configuration changes."""
-    text = (ROOT / "examples" / f"{name}.py").read_text()
+    text = (ROOT / "examples_v1" / f"{name}.py").read_text()
     for old, new in edits:
         assert old in text, old
         text = text.replace(old, new)

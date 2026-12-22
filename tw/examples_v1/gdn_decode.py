@@ -49,7 +49,7 @@ def gdn_decode_worker(tid, nworkers, Q, K, V, gates, betas, S0, S1, output, stat
             qkv = H.broadcast(qk, "float32", shape=(128,))
             uu = bb * (H.load_vector(v[:128]) - aa * sk)
             H.store_vector(u[:128], uu)
-            # 逻辑舍入边界；后端决定是否需要物理materialize指令/屏障。
+            # logical rounding boundary; the backend decides whether a physical materialize instruction / barrier is needed.
             old = H.round_to(aa * oq, "float32")
             update = H.round_to(qkv * uu, "float32")
             H.store_vector(o[:128], H.round_to(old + update, "float32"))

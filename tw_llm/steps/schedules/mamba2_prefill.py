@@ -1,18 +1,6 @@
-"""Mamba2 SSD prefill (v2 algorithm, chunk 64) as a lag-pipeline serial program (batch C of sched-allops, 2026-12-21).  Solver: steps/lag.py.
-
-Serial meaning (one resident batch of heads; all core shapes keep every head resident):
-    for window of chunks:                                                   # window blocks, once per window
-        1 prep_group   B, C rows of each (chunk, group) -> C tiles, B^T tiles     (DMA + row_tile16 / row_half / tr_kn: derived)
-        2 prep_scalars dt -> dt_s = softplus(dt + bias), cum = cumsum(dt_s A)      (DMA + m_prep / tr_rr32: derived)
-        3 cb           CB = C B^T per (chunk, group)                              (matrix)
-        4 unpack       CB tiles -> float32                                        (gp_stage: derived)
-        for item i = (chunk w, head group k):                               # item blocks
-            5 A        fetch x;  M tiles (L recurrence m_rec: hand), x tiles (m_x: derived), S^T tiles (row_tile16: derived);
-                       chunk 0: fetch S0 and transpose it into the state (tr_rr32: derived)
-            6 H        y_diag = M x, y_off = C S^T, dS = B^T X~                   (matrix, all heads of the item)
-            7 B        y = y_diag + e^cum y_off (m_y: derived), store y;  S = S e^cum_end + dS (m_s: derived);
-                       last chunk: transpose the state and store S1 (tr_rr32: derived)
-The carried value is the state of a head ("head" buffer): item i + P (the same heads, next chunk) reads what item i wrote.
+"""Cost model and the code of a plan of Mamba2 SSD prefill (v2 algorithm, chunk 64) for the lag solver (tw_llm/steps/lag.py); the serial
+program, its blocks, buffers and equations: examples/mamba2_prefill.py.  Runs through serial_front.load() in the namespace of the tables of the
+serial program (ORDER, ENGINE, READS, WRITES, BUFFERS, SOURCES).
 Block code: the batch-2 derived kernel (dev-derive-allops2-20261221/mamba2/kernel/kernel.py: v2 + derived blocks, sources there);
 kernel() below rewrites only the outer schedule of that text (job_pipe, the step loop, the slot / per-head buffer sizes) from a plan.
 """
@@ -21,14 +9,7 @@ import math
 import re
 from pathlib import Path
 
-ORDER = ["A", "H", "B"]
-ENGINE = {"A": "vector", "H": "matrix", "B": "vector"}
-READS = {"A": ["cb32", "cumT", "dtsT", "state@prev"], "H": ["mt", "xct", "sct", "xwct", "ct", "btt"], "B": ["ydt", "yot", "dst", "cumT", "state@prev"]}
-WRITES = {"A": ["mt", "xct", "xwct", "sct"], "H": ["ydt", "yot", "dst"], "B": ["state"]}
-BUFFERS = {"mt": "slot", "xct": "slot", "xwct": "slot", "sct": "slot", "ydt": "slot", "yot": "slot", "dst": "slot", "state": "head",
-           "cb32": "window", "cumT": "window", "dtsT": "window", "ct": "window", "btt": "window"}
-SOURCES = {"A": "phase_a (v2 kernel.py:262-307 + derived m_x, row_tile16, tr_rr32; m_rec hand)", "H": "job_h (v2 kernel.py:395-401, hmx_product)",
-           "B": "phase_b (v2 kernel.py:310-366 + derived m_y, m_s, tr_rr32)", "window": "job_prep / job_cb / job_unpack (v2 + derived row_tile16, row_half, tr_kn, m_prep, tr_rr32, gp_stage)"}
+SOURCES["window"] = "job_prep / job_cb / job_unpack (v2 + derived row_tile16, row_half, tr_kn, m_prep, tr_rr32, gp_stage)"                # the window blocks
 WORKERS = 6
 CAPACITY = 8 * 1024 * 1024 - 256 * 1024          # record bytes, the v2 planner budget (mamba2_prefill_v2/test_kernel.py VTCM_BYTES - VTCM_RESERVE)
 WORKSPACE_EXTRA = 61410                          # compiler workspace = record + this (all 22 batch-2 artifacts)
@@ -195,7 +176,7 @@ def kernel(derived_text, plan, shape_tag=""):
     import lag
     t = derived_text
     assert re.search(r"^HMXM = 2$", t, re.M) and re.search(r"^FOLD = 1$", t, re.M) and re.search(r"^MZ = 1$", t, re.M) and re.search(r"^ZRD = 0$", t, re.M)
-    t = t.replace('"""BATCH 2', f'"""BATCH C (dev-sched-allops-c-20261221): outer schedule written by tileweave/tw_llm/steps/lag_programs/mamba2.py from the lag plan '
+    t = t.replace('"""BATCH 2', f'"""BATCH C (dev-sched-allops-c-20261221): outer schedule written by tileweave/tw_llm/steps/schedules/mamba2_prefill.py from the lag plan '
                   f'{json.dumps({k: plan[k] for k in ("off", "after", "order", "slots", "hpw", "window")}, sort_keys=True)} {shape_tag}.\nBATCH 2', 1)
     assert t.count("\nSLOTS = 3\n") == 1
     t = t.replace("\nSLOTS = 3\n", f"\nSLOTS = {plan['slots']}\nHPW = {plan['hpw']}             # heads per worker per step (lag plan)\nSJ = 6 * HPW\n")

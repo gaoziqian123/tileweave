@@ -1,7 +1,5 @@
-"""GDN decode (one token per step, state 128 x 128 float32 per value head) as a ring serial program (batch B, 2026-12-21).
-Serial meaning, per worker w (value heads hv = w, w + 6, ...; item = one value head):
-    S = fetch(S0[hv]);  for t in tokens: (q, k, v copies, gates) -> gdd_dot, gdd_proj, gdd_out, gdd_update (derived blocks);  S1[hv] = store(S)
-The stored buffer is the fetched slot (state updated in place): STORE_FROM_FETCH.
+"""Cost model of GDN decode for the ring solver (tw_llm/steps/ring.py); the serial program, its blocks and equations: examples/gdn_decode.py.
+Runs through serial_front.load() in the namespace of the tables of the serial program (STORES / STORE_FROM_FETCH come from there).
 Prices (estimates, not measured): per token 0.6 µs for the three small FP16 -> FP32 input copies and the scalar gate (synchronous copies), and
 0.02 µs per KiB of the float32 state for the vector work (k^T S and q^T S read S once, the update reads and writes it once); fetch / store 64 KiB."""
 import math
@@ -9,7 +7,6 @@ SHAPES = [dict(T=1, HK=16, HV=32), dict(T=1, HK=8, HV=16), dict(T=1, HK=32, HV=6
 WORKERS = 6
 DEPTHS = (1, 2, 3)
 PARAMS = {}
-STORE_FROM_FETCH = True
 CALL, DISPATCH = 2.152824569816757, 0.30339265738558435
 ITEMS = lambda s, p: math.ceil(s["HV"] / WORKERS)
 STREAMS = lambda s, p: min(WORKERS, s["HV"])

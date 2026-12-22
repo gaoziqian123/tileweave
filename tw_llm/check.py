@@ -282,7 +282,7 @@ if __name__ == "__main__":
     if "--assume" in sys.argv:
         C.assume(sys.argv.pop(sys.argv.index("--assume") + 1))
         sys.argv.remove("--assume")
-    sk = C.parse(sys.argv[2] if len(sys.argv) > 2 else C.HERE / "fa_serial.py")
+    sk = C.parse(sys.argv[2] if len(sys.argv) > 2 else C.HERE.parent / "examples/fa_prefill.py")
     try:
         data = json.loads(Path(sys.argv[1]).read_text())
     except json.JSONDecodeError as x:

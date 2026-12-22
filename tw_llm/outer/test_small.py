@@ -29,11 +29,11 @@ FLAGS = (f"{CPU} -mhmx -fvectorize -G0 -fdata-sections -ffunction-sections -mllv
          f"-ffp-contract=off -DSELF_HMX_SLOTS=32 -I{L} -I{L}/include -w").split()
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": f"{TL}:{TL}/3rdparty/tvm/python", "TVM_LIBRARY_PATH": f"{TL}/build/lib"}
 # inputs and verdict of codegen/case.py and gemm_case.py; C flags of the phone packages of the two kernels
-OPS = {"fa": dict(skeleton="fa_serial.py", blocks="fa_prefill.json", code="runs/fill-1/round1", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h")]),
-       "fa_nomask": dict(skeleton="fa_nomask_serial.py", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h"), "-DNT=4",      # no cases here, see pipeline.py
+OPS = {"fa": dict(skeleton="../examples/fa_prefill.py", blocks="fa_prefill.json", code="runs/fill-1/round1", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h")]),
+       "fa_nomask": dict(skeleton="../examples/fa_prefill_nomask.py", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h"), "-DNT=4",      # no cases here, see pipeline.py
                          "-DCALL=fa_nomask_prefill(B(0, SELF_F16), B(1, SELF_F16), B(2, SELF_F16), B(3, SELF_F32), &rt, X, db, vtcm, vb)"]),
-       "fa_range": dict(skeleton="fa_range_serial.py", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h")]),      # no cases here either
-       "gemm": dict(skeleton="gemm_serial.py", blocks="gemm_prefill.json", code="runs/gemm-fill-1/round2", names=("M", "N", "K"), mod=GEMM, flags=["-Dgemm_prefill_packed=gemm_prefill"])}
+       "fa_range": dict(skeleton="../examples/fa_prefill_range.py", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h")]),      # no cases here either
+       "gemm": dict(skeleton="../examples/gemm_prefill_packed.py", blocks="gemm_prefill.json", code="runs/gemm-fill-1/round2", names=("M", "N", "K"), mod=GEMM, flags=["-Dgemm_prefill_packed=gemm_prefill"])}
 F, L_, M, V, X, O, C = ("fetch_k+fetch_v+fetch_mask", "layout_q+fetch_q+layout_k", "multiply_qk", "layout_v", "softmax", "multiply_pv+invert_sums+normalize", "convert_out+write_out")
 RINGS = ["k_raw", "v_raw", "k_tiles", "scores", "v_tiles", "probs+rescale"]
 W_, A, B, Y = "fetch_w", "layout_x", "multiply", "store_y"

@@ -6,19 +6,19 @@ A plan: the lead L = how many token positions the packing of token t runs before
 position order (pack of t at position t - L, finish of t at position t; at equal positions the pack first).
 check(): an exact simulation of the waits for small T / W / ring sizes: every event must be reachable (no deadlock), ring slots never overwritten
 before they are consumed.  time(): the same simulation with prices.  No block name, operator or shape appears here.
-usage: python3 tokens.py <program.py> [--out solve.json]"""
-import importlib.util
+usage: python3 tokens.py <examples/case.py> [--out solve.json]"""
 import json
 import sys
 import time as clock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import serial_front  # noqa: E402
+
 
 def load(path):
-    spec = importlib.util.spec_from_file_location("tok_" + Path(path).stem, path)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    """path: examples/<case>.py; the tables of its serial program and its cost model (schedules/<case>.py)"""
+    return serial_front.load(path, "tokens")
 
 
 def simulate(T, W, QR, OR, L, pack=1.0, finish=1.0, matrix=1.0, k_us=0.0):

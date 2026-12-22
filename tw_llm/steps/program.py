@@ -19,16 +19,15 @@ Rules that are not plan choices:
 check() enumerates every instance of every block, DMA issue and join of two batches and tests every RAW and WAR of the serial program against
 the happens-before of the step form.  No block name, operator or shape appears in this file.
 """
-import importlib.util
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import serial_front
+
 
 def load(path):
-    spec = importlib.util.spec_from_file_location("serial_" + Path(path).stem, path)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return Prog(m, Path(path).resolve().parent)
+    """path: examples/<case>.py[:variant] (serial_front.load); block code (BLOCK_DIR) is relative to this directory"""
+    return Prog(serial_front.load(path, "step"), Path(__file__).resolve().parent)
 
 
 @dataclass

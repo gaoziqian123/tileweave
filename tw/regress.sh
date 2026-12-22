@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 B=tw/tests/baseline; rc=0
 for k in gemm_prefill gemm_prefill_packed gemm_pack_weight gemm_decode fa_decode fa_prefill gdn_decode; do
   d=$(mktemp -d)
-  python3 -m tw.build generate tw/examples/$k.py --config tw/configs/$k.json --out $d >/dev/null 2>$d/err || { echo "FAIL generate $k: $(tail -1 $d/err)"; rc=1; continue; }
+  python3 -m tw.build generate tw/examples_v1/$k.py --config tw/configs/$k.json --out $d >/dev/null 2>$d/err || { echo "FAIL generate $k: $(tail -1 $d/err)"; rc=1; continue; }
   if [ "$1" = save ]; then mkdir -p $B; cp $d/kernel.py $B/$k.py; elif ! cmp -s $d/kernel.py $B/$k.py; then echo "CHANGED $k"; diff $B/$k.py $d/kernel.py | head -6; rc=1; fi
   rm -rf $d
 done

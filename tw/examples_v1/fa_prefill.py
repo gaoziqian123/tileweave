@@ -36,7 +36,7 @@ def softmax_body(tid, nworkers, scores, probabilities, maxima, sums, diagonal, m
             for c in H.unroll(0, BC, 64):
               if c < kv_rows:
                 valid = H.min(64, kv_rows - c)
-                # 逻辑读取两行，得到shape=(2, 64)；不用专门的物理行对API。
+                # a logical read of two rows gives shape=(2, 64); no dedicated physical row-pair API.
                 values = H.load_vector(scores[row:row + 2, c:c + 64], shape=(2, 64), fill=neg)
                 a, b = values[0], values[1]
                 if H.present(mask):
@@ -58,7 +58,7 @@ def softmax_body(tid, nworkers, scores, probabilities, maxima, sums, diagonal, m
             # broadcast m0/m1 values, all other lanes keep the running rowmax.
             rowmax = H.insert_pair(rowmax, H.broadcast(m0, "float16", shape=(64,)),
                                    H.broadcast(m1, "float16", shape=(64,)), off)
-            # 两条独立qf32累加链，禁止合并成另一种sum实现。
+            # two independent qf32 accumulation chains; must not be merged into another sum implementation.
             acc0 = H.vector(shape=(32,), dtype="qf32", init=0)
             acc1 = H.vector(shape=(32,), dtype="qf32", init=0)
             for c in H.unroll(0, BC, 64):
@@ -100,7 +100,7 @@ def softmax_worker(tid, nworkers, scores, probabilities, maxima, sums, diagonal,
 @TW.block(out={"packed": TW.buf("float16", TW.tile_layout(order="row", padded=True), shape=lambda: (padded_rows, 128))}, tail="split", pad_tail=("packed",),
           work=lambda q_rows: q_rows * 2)
 def prepare_q(tid, nworkers, raw, packed, q_rows, layout):
-    # 将[4个GQA head, token, D]按逻辑[token, 4个head, D]读取，再打包。
+    # read [4 GQA heads, token, D] as the logical [token, 4 heads, D], then pack.
     for row in H.serial(tid * 2, q_rows * 4, nworkers * 2):
         token, head = row // 4, row % 4
         H.convert_layout(raw[head:head + 2, token, :], packed[row:row + 2, :], layout=layout)

@@ -1,5 +1,5 @@
 """Solver for step serial programs: stage table x group interleave x form -> the best legal plans per shape.
-usage: python3 solve.py <serial program.py> [--tokens 256 512 ...] [--top 5] [--max-stages 4] [--groups 1 2 3] [--forms resident stepjob] [--out plans.json]
+usage: python3 solve.py <examples/case.py[:variant]> [--tokens 256 512 ...] [--top 5] [--max-stages 4] [--groups 1 2 3] [--forms resident stepjob] [--out plans.json]
 
 Search: every chunk block gets (stage, offset); offset 1 = it runs for the next chunk (software pipelining).  A depth-first search in serial order
 prunes with the dependences of one chunk (RAW, WAR of single / double slot buffers, the carried values of the chunk before), using the step

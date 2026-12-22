@@ -10,19 +10,19 @@ ROW = H.layout.row_major()
 
 @H.inline
 def qk32(q, keys, scale):
-    # Vector表示逻辑元素，不表示一个物理寄存器。
+    # a Vector stands for logical elements, not for one physical register.
     scores = H.vector(shape=(32,), dtype="float32", init=0)
-    # q在32次row迭代中不变；循环外各加载一次，保持每行mpyacc先后顺序不变。
+    # q does not change over the 32 row iterations; load each half once outside the loop, keeping the mpyacc order of every row.
     q0 = H.load_vector(q[0:64])
     q1 = H.load_vector(q[64:128])
     for row in H.unroll(0, 32, 4):
-        # native_pair：这四个累加器只被整体初始化、mpyacc 累加和 x4 归约读取，
-        # 声明后编译器跳过逻辑/原生双轨转换，原生 even/odd pair 始终为权威状态。
+        # native_pair: these four accumulators are only initialised as a whole, accumulated by mpyacc and read by the x4 reduction;
+        # with it the compiler skips the logical / native dual-track conversion; the native even/odd pair is always the authoritative state.
         acc0 = H.vector(shape=(64,), dtype="float32", init=0, layout="native_pair")
         acc1 = H.vector(shape=(64,), dtype="float32", init=0, layout="native_pair")
         acc2 = H.vector(shape=(64,), dtype="float32", init=0, layout="native_pair")
         acc3 = H.vector(shape=(64,), dtype="float32", init=0, layout="native_pair")
-        # 与原d循环相同的累加顺序：先[0:64)，后[64:128)。
+        # the same accumulation order as the original d loop: first [0:64), then [64:128).
         acc0 = H.mpyacc(acc0, H.load_vector(keys[row + 0, 0:64]), q0, accumulate_dtype="float32")
         acc1 = H.mpyacc(acc1, H.load_vector(keys[row + 1, 0:64]), q0, accumulate_dtype="float32")
         acc2 = H.mpyacc(acc2, H.load_vector(keys[row + 2, 0:64]), q0, accumulate_dtype="float32")
@@ -31,7 +31,7 @@ def qk32(q, keys, scale):
         acc1 = H.mpyacc(acc1, H.load_vector(keys[row + 1, 64:128]), q1, accumulate_dtype="float32")
         acc2 = H.mpyacc(acc2, H.load_vector(keys[row + 2, 64:128]), q1, accumulate_dtype="float32")
         acc3 = H.mpyacc(acc3, H.load_vector(keys[row + 3, 64:128]), q1, accumulate_dtype="float32")
-        # 四路归约：每对acc先low+high合成32 lane，再reduce_sum_f32x4得到4个归约和。
+        # four-way reduction: each acc pair first low + high into 32 lanes, then reduce_sum_f32x4 gives the 4 sums.
         four = H.reduce_sum_f32x4(acc0, acc1, acc2, acc3)
         scores = H.keep(scores, row, fill=four)
     return H.broadcast(scale, dtype="float32", shape=(32,)) * scores
@@ -80,7 +80,7 @@ def attention_worker(tid, nworkers, Q, K, V, mask, output, cache, KV, heads, kv_
                 s1 = H.vector(shape=(32,), dtype="float32", init=0)
                 if valid > 32:
                     s1 = qk32(cache.q[tid, g], cache.k[tid, slot, 32:64], scale)
-                # concat连接逻辑元素；cast保留shape=(64,)，不返回物理Pair。
+                # concat joins logical elements; cast keeps shape=(64,), it does not return a physical Pair.
                 scores = H.cast(H.concat((s0, s1), axis=0), "float16", numeric="qf32_convert")
                 neg = H.broadcast_bits(0xFBFF, "float16", shape=(1,))
                 if H.present(mask):
@@ -99,11 +99,11 @@ def attention_worker(tid, nworkers, Q, K, V, mask, output, cache, KV, heads, kv_
                 next_max_half = H.cast(H.concat((next_max, next_max), axis=0), "float16", numeric="qf32_convert")
                 probabilities = H.exp2((scores - next_max_half) * log2e, numeric="hvx_f16")
                 probabilities = H.keep(probabilities, valid, fill=0)
-                pf = H.cast(probabilities, "float32")  # 64个逻辑元素仍是64个。
+                pf = H.cast(probabilities, "float32")  # 64 logical elements stay 64.
                 ps = H.reduce_sum(pf, axis=0, numeric="halves_fp32_ascending", keepdims=True)
                 sums[g] = sums[g] * alpha + H.broadcast(ps, "float32", shape=(32,))
                 o = cache.accumulator[tid, g]
-                # 一整行128个逻辑FP32值；分成几个寄存器由lowering决定。
+                # one whole row of 128 logical FP32 values; the lowering decides how many registers it takes.
                 alpha_scalar = H.extract(alpha, 0)
                 accumulator0 = H.vector(shape=(64,), dtype="float32", init=0, layout="native_pair")
                 accumulator1 = H.vector(shape=(64,), dtype="float32", init=0, layout="native_pair")

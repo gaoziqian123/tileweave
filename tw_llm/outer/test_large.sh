@@ -9,8 +9,8 @@ one(){ local d=$O/$1; mkdir "$d"
     (cd "$TL" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$TL:$TL/3rdparty/tvm/python TVM_LIBRARY_PATH=$TL/build/lib $PY "$H/build.py" "$d/kernel.py" "$d/gen") &&
     $T/hexagon-clang $F $7 -c "$d/gen/generated.c" -o "$d/generated.o"; } > "$d/log" 2>&1 && echo "$1: OK $(tail -1 "$d/log")" || { echo "$1: 失败"; tail -5 "$d/log"; }; }
 for s in S=256,H=32,KVH=8 S=512,H=16,KVH=8 S=960,H=32,KVH=8 S=1024,H=32,KVH=8; do
-  one "fa-$s" fa_serial.py reference/outer/fa_prefill.json runs/fa-1/plan.json $s runs/fill-1/round1 "-mllvm -disable-handle-qfp" & done
+  one "fa-$s" ../examples/fa_prefill.py reference/outer/fa_prefill.json runs/fa-1/plan.json $s runs/fill-1/round1 "-mllvm -disable-handle-qfp" & done
 for s in M=512,N=2048,K=2048 M=960,N=2048,K=2048; do
-  one "gemm-$s" gemm_serial.py reference/outer/gemm_prefill.json runs/gemm-2-after-answers/plan.json $s runs/gemm-fill-1/round2 "" & done
+  one "gemm-$s" ../examples/gemm_prefill_packed.py reference/outer/gemm_prefill.json runs/gemm-2-after-answers/plan.json $s runs/gemm-fill-1/round2 "" & done
 wait
 [ "$(ls "$O"/*/generated.o 2>/dev/null | wc -l)" = 6 ]

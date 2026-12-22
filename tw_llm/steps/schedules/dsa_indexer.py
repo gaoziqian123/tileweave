@@ -1,9 +1,5 @@
-"""DSA lightning indexer as a token-resident program (batch B, 2026-12-21).  Serial meaning, per token t:
-    qa, wa = pack(q[t], w[t])            (vector: layout_v + dsa_w, derived)        -> input ring slot t % qr
-    X = relu(qa K^T);  R = w X           (matrix, one product sequence)              -> output ring slot t % o_ring
-    res[t] = widen(R row 0) + mask[t]    (vector: finish)
-before the tokens: K -> weight tiles (tr_kn, derived), split statically over the workers (chunks c = tid, tid + W, ... of K_CHUNK tile columns).
-The core kernel claims tokens and K chunks dynamically with atomics; the batch rule asks for a static plan (token t -> worker t % W).
+"""Cost model of the DSA indexer for the token solver (tw_llm/steps/tokens.py); the serial program, its blocks and equations:
+examples/dsa_indexer.py.  The core kernel claims tokens and K chunks dynamically with atomics; the batch rule asks for a static plan (token t -> worker t % W).
 Prices (estimates, not measured): matrix per token = HMX tiles x calib-H matrix:hmx_tile (+ hmx_out); pack = H/32 x 0.03 µs (+ the w row);
 finish = S x 4 B written with the mask add, 0.04 µs per KiB (calib-H gemm vector:unpack_ddr per KiB); K packing = S / 32 x 0.009 µs / W."""
 import math

@@ -21,16 +21,80 @@ path around the compiler.
 
 | Path | Contents |
 |---|---|
-| `tw/` | block-level front end and passes: input language, dependence analysis, instance offsets and waits, slot counts, emission of the kernel (`python -m tw.build`); inputs in `tw/examples/` and `tw/configs/`; pass tests and expected output in `tw/tests/` |
+| `examples/` | one input file per operator: the serial program, one line per block and per on-chip buffer, and the equations of the vector blocks (see "Writing an operator"); `fa_prefill_nomask.py` / `fa_prefill_range.py` are variants of FA prefill, `gdn_prefill.py:d3` a variant of GDN prefill, `qwen35_ops.py` holds the equations of small row operators |
+| `tw/` | first version of the block-level front end and passes (blocks written as HexTile code): input language, dependence analysis, instance offsets and waits, slot counts, emission of the kernel (`python -m tw.build`); its inputs in `tw/examples_v1/` and `tw/configs/`; pass tests and expected output in `tw/tests/` |
 | `tw_opt/` | joint solver over order, delays and slots on an event graph of the block instances (`joint.py`, `sim.c`), the kernel models it is applied to (`kernels.py`), and its tests |
 | `tw_cost/` | kernel cost descriptions and the cost pipeline used by `tw_opt` |
-| `tw_front/` | input frontend of the in-block derivation: a block as a Python function of equations (parsed, not executed) |
+| `tw_front/` | input front end: `lang.py` (a vector block as a Python function of equations, parsed, not executed), `serial_lang.py` (the names used by the serial programs), `test_front.py` |
 | `tw_derive/` | in-block derivation: dependence graph of the equations, algebraic laws, layouts as bit maps, variant space, caller-level hoisting and fusion, screening before compile; `device_hexagon.py` holds the device facts |
-| `tw_gen/` | `problems.py` (the blocks as data), `gen.py` (renderer to HexTile), host checks against FP64 references (`check_host.py`, `check_ops.py`) with the input generators and oracles in `ref/`, block build for the device |
-| `tw_llm/` | serial programs of the operators and the outer schedule: `steps/` (step, lag, ring and token solvers and the kernel generator), `pipeline.py`, `to_solver.py` and `outer/` (block records -> block library -> solver -> kernel), `library/` (block library), `codegen/` and `single/` (filling and pricing single blocks), `reference/` and `runs/` (inputs of the pipeline and its tests) |
+| `tw_gen/` | `problems.py` (the equations of `examples/*.py` as problem dicts, built on import), `gen.py` (renderer to HexTile), host checks against FP64 references (`check_host.py`, `check_ops.py`) with the input generators and oracles in `ref/`, block build for the device |
+| `tw_llm/` | outer schedule and the LLM path: `steps/` (step, lag, ring and token solvers, the kernel generator, `serial_front.py` that reads a serial program of `examples/`, the cost models in `steps/schedules/`, the block code of GDN prefill in `steps/blocks/`), `pipeline.py`, `to_solver.py` and `outer/` (block records -> block library -> solver -> kernel), `library/` (block library), `codegen/` and `single/` (filling and pricing single blocks), `reference/` and `runs/` (inputs of the pipeline and its tests) |
+| `tests/` | `test_examples.py`: the tables read from `examples/` against golden copies of the earlier data-table form (`tests/golden/`) |
 | `calib/` | hardware calibration used by the solvers: coefficients and contention (`calib-H.json`), the contention model (`predict.py`), the hardware description and fit helpers |
 | `data/` | recorded configurations and schedules of the generated kernels (`stage9/`) and cost-model data read by `tw_opt` (`t7/`) |
 | `heldout/` | FP64 references used by some checks |
+
+## Writing an operator
+
+An operator is one file in `examples/`.  GDN prefill (`examples/gdn_prefill.py`) as an example.  The serial program is a plain
+function: loops and block calls in order, as if every block ran to completion before the next one.  A call reads its arguments and writes
+the names it assigns; `prev(x)` is the value of `x` from the chunk before.
+
+```python
+@kernel
+def gdn_prefill(Q, K, V, gates, betas, S0, S1, output):
+    for h in heads(32):
+        qr, kr = fetch_state(S0)
+        sr, state = p_state_pack(qr, kr)
+        for c in chunks(tokens, 64):
+            graw, braw = fetch_gb(gates, betas)
+            qr, kr, vr = fetch_qkv(Q, K, V)
+            gv, beta, scan, gamma, lam, lamh, k, kp, kc, ktw = p1a(graw, braw, kr)
+            kk = hmx_kk(k, ktw)
+            ...
+            sr, state = p6(lam, su, prev(sr))
+        S1 = store_state(sr)
+```
+
+Each block and each on-chip buffer is one line below it: where the block runs and the call the generator writes for one instance, the
+shape, element type and layout of the buffer.
+
+```python
+p1a    = vector(call="p1a(tid, b, g, {lp}, {bf})")
+hmx_kk = matrix(call="hmx_kk(b, g, {n})", work=dict(tile_mul=16, tile_out=4))
+qr     = buffer("(G, 2, GROUP, 64, 128)", "float32", "ROW", slot="chunk")
+```
+
+The code inside a vector block is derived from its equations and data formats.  The gated value of phase p3, v' = beta (v - k S):
+
+```python
+i = rows()
+j = cols(128)
+
+
+@block(names=dict(u="ks", b="beta", y="vp"))
+def gdn_gate(v: Row[f32], u: Tile[f16], b: Vec[f32]):
+    y = b * (v - u) >> Tile[f16]
+```
+
+`tw_llm/steps/serial_front.py` reads the file (it is parsed, not run) and gives the solver its tables; the prices, shapes and the kernel
+signature are in `tw_llm/steps/schedules/gdn_prefill.py`.  `tw_gen/problems.py` collects the `@block` equations of all examples for the
+derivation.  FA prefill and the packed GEMM prefill use the docstring form read by `tw_llm/common.py` (a block = a function whose
+docstring describes it for the LLM path; its equations, where it has them, follow as `@block`).
+
+Which solver reads which example:
+
+| Example | Read by |
+|---|---|
+| `gdn_prefill.py` (and `:d3`) | `steps/solve.py`, `steps/generate.py` (step program) |
+| `kda_prefill.py`, `mamba2_prefill.py` | `steps/lag.py` |
+| `fa_decode.py`, `gdn_decode.py`, `gemm_decode.py` | `steps/ring.py` |
+| `dsa_indexer.py` | `steps/tokens.py` |
+| `fa_prefill.py`, `fa_prefill_nomask.py`, `fa_prefill_range.py`, `gemm_prefill_packed.py` | `pipeline.py`, `to_solver.py`, `check.py`, `outer/` |
+| `gemm_prefill.py`, `gemm_pack_weight.py` | input only: they parse, no block records or cost model exist yet |
+| `qwen35_ops.py` | equations only (row-stream form of `steps/rowstream.py`) |
+
+All files: the equations of their vector blocks go to `tw_gen/problems.py`.
 
 ## Quick start
 
@@ -46,10 +110,13 @@ export TILELANG_ROOT=/path/to/tilelang          # needed by the HexTile -> C ste
 PY=$TILELANG_ROOT/.venv/bin/python              # any Python with NumPy for the other steps
 mkdir -p out
 
+# the examples against the golden tables
+$PY -B tests/test_examples.py
+
 # block-level passes and the joint solver
 $PY -m tw.tests.test_passes
 PATH=$(dirname $PY):$PATH sh tw/regress.sh      # regenerate seven kernels, compare with tw/tests/baseline
-$PY -m tw.build generate tw/examples/gemm_prefill.py --config tw/configs/gemm_prefill.json --out out/gemm_prefill
+$PY -m tw.build generate tw/examples_v1/gemm_prefill.py --config tw/configs/gemm_prefill.json --out out/gemm_prefill
 $PY -m tw_opt.test_criterion out/criterion.json
 $PY -m tw_opt.test_fa_rules out/fa_rules.json
 $PY -m tw_opt.test_random 200 1 out/random.json 8
@@ -65,10 +132,10 @@ $PY -B tw_gen/check_ops.py kda_r out/kda_r.py
 
 # outer schedule of GDN prefill: solve, then generate the HexTile kernel; KDA / Mamba2 (lag), FA decode (ring)
 cd tw_llm/steps
-$PY -B solve.py gdn_serial.py --tokens 960 2048 --out ../../out/gdn-plans.json
-$PY -B generate.py gdn_serial.py ../../out/gdn-plans.json ../../out/gdn_prefill_kernel.py --rank 1 --tokens 960
-$PY -B lag.py lag_programs/kda.py --out ../../out/lag-kda.json
-$PY -B ring.py ring_programs/fa_decode.py --out ../../out/ring-fa_decode.json
+$PY -B solve.py ../../examples/gdn_prefill.py --tokens 960 2048 --out ../../out/gdn-plans.json
+$PY -B generate.py ../../examples/gdn_prefill.py ../../out/gdn-plans.json ../../out/gdn_prefill_kernel.py --rank 1 --tokens 960
+$PY -B lag.py ../../examples/kda_prefill.py --out ../../out/lag-kda.json
+$PY -B ring.py ../../examples/fa_decode.py --out ../../out/ring-fa_decode.json
 $PY -B extract_gdn.py ../../out/space/sources.json ../../out/gdn-blocks   # rebuilds blocks/gdn from TileLang + the derived pick
 cd ../..
 

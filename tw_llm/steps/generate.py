@@ -1,5 +1,5 @@
 """Step serial program + plan + block code -> one HexTile kernel.
-usage: python3 generate.py <serial program.py> <plan.json> <out kernel.py> [--form resident|stepjob] [--rank 1 --tokens 960]
+usage: python3 generate.py <examples/case.py[:variant]> <plan.json> <out kernel.py> [--form resident|stepjob] [--rank 1 --tokens 960]
 
 plan.json: one plan ({"stages", "groups", "form"}) or the output of solve.py (then --tokens and --rank pick one).
 Forms (program.py):

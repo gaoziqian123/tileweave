@@ -95,7 +95,7 @@ if __name__ == "__main__":
     with ThreadPoolExecutor(40) as ex:
         if "--wrong" in a:
             todo = {(n, w): ex.submit(compiled, out / n / re.sub(r"\W+", "-", w), "fa_range", plan(n), blocks, code, c) for n in names for w, c in WRONG.items()
-                    if c[0] in generate(W / "fa_range_serial.py", blocks, plan(n), code, out / "look" / n / "kernel.py") .kernel("")}
+                    if c[0] in generate(W / "../examples/fa_prefill_range.py", blocks, plan(n), code, out / "look" / n / "kernel.py") .kernel("")}
             reqs = {(n, m): request(n, m, out) for n in names for m in all_masks}
             runs = {(n, w, m): ex.submit(run, d.result(), reqs[n, m][1], m, fill=99, mode=7) for (n, w), d in todo.items() for m in all_masks}
             for w in WRONG:

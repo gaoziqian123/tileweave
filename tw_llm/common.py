@@ -207,9 +207,12 @@ class Skeleton:
 
 def parse(path):
     tree = ast.parse(Path(path).read_text())
-    notes = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)}
-    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
-    kernel, = [n for n in fns if n.decorator_list]
+    # module-level literals are notes; calls (axes and facts of the equations, tw_front) and decorated functions other than @kernel
+    # (the equations of the vector blocks, @block) belong to the in-block derivation and are skipped here
+    notes = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and not isinstance(n.value, ast.Call)}
+    is_kernel = lambda n: any(isinstance(d, ast.Name) and d.id == "kernel" for d in n.decorator_list)
+    kernel, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and is_kernel(n)]
+    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and (n is kernel or not n.decorator_list)]
     defs = {n.name: Block(n.name, [a.arg for a in n.args.args], [x.strip() for x in n.returns.value.split(",")], ast.get_docstring(n)) for n in fns if n is not kernel}
     sk = Skeleton(notes.pop("SHAPE"), notes.pop("DERIVED"), [a.arg for a in kernel.args.args], [], (None, "1"), {}, set(), notes, kernel.name,
                   {a.arg: (m[1], [x.strip() for x in m[2].split(",")]) for a in kernel.args.args for m in [a.annotation and re.match(r"(\w+)\[(.*?)\]", a.annotation.value)] if m})

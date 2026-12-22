@@ -26,7 +26,7 @@ def load(kernel, config=None):
     """Passes 1-5 of tw.build.generate on the input and configuration that produced data/stage9."""
     config = copy.deepcopy(config) if config else json.loads((STAGE9 / kernel / "config.json").read_text())
     RULES.reset(config.get("off", ()))
-    prog = parse_pass.parse(ROOT / "tw" / "examples" / f"{kernel}.py")
+    prog = parse_pass.parse(ROOT / "tw" / "examples_v1" / f"{kernel}.py")
     tensors = {k: ({"dtype": v} if isinstance(v, str) else v) for k, v in config.get("tensors", {}).items()}
     deps = deps_pass.analyze(prog, config["workers"]["name"], tensors)
     params = params_pass.Params(prog, config)
