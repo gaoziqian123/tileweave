@@ -1,0 +1,33 @@
+{
+  "family": "fa_prefill",
+  "contract": "Semantic stage skeleton only, not a textual schedule or portable block ABI. Lists group source slots by role, NOT execution order. Source skeletons alone own order, loops, barriers and asynchronous lifetimes. A role can bind multiple blocks; no block may be reordered by this manifest.",
+  "stages": ["resources", "prepare_inputs", "initialize", "qk", "online_softmax", "pv", "output"],
+  "backends": {
+    "hexagon": {
+      "recipe": "fa_prefill.json",
+      "structure": "TileLang H DSL: DMA prefetch, HVX transforms and softmax, asynchronous HMX QK/PV with drain",
+      "stages": {
+        "resources": ["alloc_fa_buffers", "dma_cache"],
+        "prepare_inputs": ["prefetch_kv", "prefetch_next", "prepare_q", "prepare_k", "prepare_v", "prepare_scale"],
+        "initialize": ["init_state"],
+        "qk": ["submit_first_qk", "submit_next_qk"],
+        "online_softmax": ["softmax_update"],
+        "pv": ["submit_pv", "submit_final_pv"],
+        "output": ["build_inverse_diagonal", "normalize", "store_output"]
+      }
+    },
+    "opencl": {
+      "recipe": "opencl_fa_prefill.json",
+      "structure": "MNN OpenCL C: local Q, serial KV loop of QK / mask-online-softmax / PV phases and workgroup barriers",
+      "stages": {
+        "resources": ["allocate_local"],
+        "prepare_inputs": ["prepare_q"],
+        "initialize": ["init_state"],
+        "qk": ["compute_qk"],
+        "online_softmax": ["online_softmax"],
+        "pv": ["update_pv"],
+        "output": ["normalize_store"]
+      }
+    }
+  }
+}

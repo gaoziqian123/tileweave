@@ -1,0 +1,44 @@
+{
+ "block": "layout_x",
+ "prompt": "把 X 的这一段 token（每行 K 个 float16）重排成矩阵引擎的左矩阵，tile 按行优先排列。行数不是 tile 整数倍时补零。\n片上放不下整段的原始数据，所以由各个线程自己边从 DDR 取、边重排：一次 2 行，\n每个线程有两份 2 行大小的片上临时缓冲交替使用，重排其中一份时，另一份在搬下一组。",
+ "functions": [
+  {
+   "signature": "@H.worker\ndef layout_x(tid, nworkers, X, pair_buf, x_tiles, first_row, rows, K, layout):",
+   "when": "总是，每个 token 段调用一次"
+  }
+ ],
+ "params": {
+  "X": "读。float16 [M, K]，普通行格式，在 DDR。这一段是 X[first_row:first_row + rows, :]",
+  "pair_buf": "读写。float16 [nworkers, 2, 2, K]，普通行格式，在片上。pair_buf[tid, b, :, :] 是本线程的第 b 份临时缓冲，放 2 行；调用时内容不确定",
+  "x_tiles": "写。float16 [BR, K]，BR 是 32 的倍数。第 r 行对应 X 的第 first_row + r 行。tile32，zip=2（见 language.md 第 3 节），tile 按行优先，布局对象就是参数 layout",
+  "first_row": "这一段在 X 里的起始行，整数",
+  "rows": "这一段实际的 token 数，整数，1 到 BR，可能是奇数",
+  "K": "内积长度，编译期常量，32 的倍数",
+  "layout": "x_tiles 的布局对象，原样传给转换语句"
+ },
+ "block_info": {
+  "engine": "vector",
+  "parallel": "ceildiv(rows, 2)",
+  "work": [
+   {
+    "op": "fetch_pack_kib",
+    "amount": "2 * K * 2 / 1024"
+   }
+  ],
+  "memory": {
+   "x_tiles": "align_up(BR, 32) * K * 2"
+  },
+  "temps": {
+   "row_pair_buffers": "threads * 2 * (2 * K * 2)"
+  },
+  "limits": []
+ },
+ "block_info_names": "M token 数，N 输出宽度，K 内积长度，BR / BC 是 token 段和输出列段的满块长度，rows / cols 是实际长度；运行时 threads = nworkers",
+ "numerics": [
+  "只搬数据，逐位相同；补的行是 0"
+ ],
+ "notes": [
+  "rows 不是 32 的倍数时，第 rows 行到 ceildiv(rows, 32) * 32 行也要写成 0，再往后的行不用写。`parallel` 里没有算这些补零的行",
+  "和别的块不同，这个块自己从 DDR 取数据，写法见 language.md 第 9 节"
+ ]
+}

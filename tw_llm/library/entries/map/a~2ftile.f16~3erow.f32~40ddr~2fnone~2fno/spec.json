@@ -1,0 +1,44 @@
+{
+ "block": "store_y",
+ "prompt": "把这一块结果从 tile 格式的 float16 转成普通行格式的 float32，由线程直接写到 DDR 的输出张量，不在片上暂存。一次处理 2 行。",
+ "functions": [
+  {
+   "signature": "@H.worker\ndef store_y(tid, nworkers, acc, Y, slot, first_row, first_col, rows, cols):",
+   "when": "总是"
+  }
+ ],
+ "params": {
+  "acc": "读。float16 [缓冲份数, BR, BC]，这次只读 acc[slot, :rows, :cols]。tile32，zip=2（见 language.md 第 3 节），tile 按行优先，布局已由外层标注",
+  "Y": "写。float32 [M, N]，普通行格式，在 DDR。acc[slot, r, c] 写到 Y[first_row + r, first_col + c]",
+  "slot": "用哪一份缓冲，整数",
+  "first_row": "这一段在 Y 里的起始行，整数",
+  "first_col": "这一段在 Y 里的起始列，32 的倍数",
+  "rows": "实际的 token 数，整数，1 到 BR，可能是奇数",
+  "cols": "实际的输出列数，32 的倍数，可能小于 BC"
+ },
+ "block_info": {
+  "engine": "vector",
+  "parallel": "ceildiv(rows, 2)",
+  "work": [
+   {
+    "op": "unpack_row_ddr",
+    "amount": "2 if cols == 128 else 0"
+   },
+   {
+    "op": "unpack_kib_ddr",
+    "amount": "0 if cols == 128 else 2 * max(cols * 4, 512) / 1024"
+   }
+  ],
+  "memory": {},
+  "temps": {},
+  "limits": []
+ },
+ "block_info_names": "M token 数，N 输出宽度，K 内积长度，BR / BC 是 token 段和输出列段的满块长度，rows / cols 是实际长度；运行时 threads = nworkers",
+ "numerics": [
+  "float16 到 float32 是精确转换"
+ ],
+ "notes": [
+  "rows 是奇数时，最后一行单独处理，不能写到第 first_row + rows 行",
+  "Y 的相邻两行在内存里隔着整行 N 个元素，这一段只写其中 cols 列"
+ ]
+}

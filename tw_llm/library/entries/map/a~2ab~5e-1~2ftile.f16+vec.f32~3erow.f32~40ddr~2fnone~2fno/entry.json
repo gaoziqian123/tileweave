@@ -1,0 +1,25 @@
+{
+ "address": "map/a*b^-1/tile.f16+vec.f32>row.f32@ddr/none/no",
+ "source": "norm_out (runs/near-fill/norm_out-without-1/norm_out.py)",
+ "price": {
+  "hexagon-v81": {
+   "norm_kib_ddr": 0.13368
+  }
+ },
+ "measured": {
+  "hexagon-v81": {
+   "phone": "${DEVICE_SERIAL}",
+   "sessions": [
+    "hexagon-build/results/dev-single-block-20261216/pack-near/sessions/s1"
+   ],
+   "implementation": "noo1",
+   "max_held_error": 0.0922,
+   "ops": {
+    "norm_kib_ddr": {
+     "unit": "把 tile 格式的 float16 逐行除以一个数，转成 float32 直接写到 DDR，2 行一份。按写出的数据量算，1 KiB；每行不足 512 字节按 512 字节算",
+     "contention": "unpack"
+    }
+   }
+  }
+ }
+}

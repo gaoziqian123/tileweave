@@ -1,0 +1,7 @@
+{"note": "kernel_m6's own schedule written as a fixed plan (kernel_m6.py:438-583, job_hmx 333-387): per chunk three stages of two groups; matrix blocks run in the step after their stage",
+ "form": "resident", "groups": 2,
+ "stages": [
+  {"vector": [["p2", 0], ["p3", 0]], "matrix": [["hmx_h2", 0]]},
+  {"vector": [["p4", 0], ["p5", 0], ["p1a", 1]], "matrix": [["hmx_h3", 0], ["hmx_kk", 1]]},
+  {"vector": [["p6", 0], ["p1b", 1]], "matrix": [["hmx_h1", 1]]}
+ ]}

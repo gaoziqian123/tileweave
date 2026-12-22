@@ -1,0 +1,12 @@
+{
+  "name": "hexagon.gemm_decode",
+  "skeleton": "hexagon/gemm_decode.py.tmpl",
+  "bindings": {
+    "partition_rows": "hexagon/gemm_decode/partition_rows.py",
+    "dot_pair": "hexagon/gemm_decode/dot_pair.py",
+    "reduce_store": "hexagon/gemm_decode/reduce_store.py",
+    "prepare_input": "hexagon/gemm_decode/prepare_input.py"
+  },
+  "source": "tilelang/examples/hexagon/gemm_decode/kernel.py",
+  "source_sha256": "7d946bce16a1586eacfd30544531b5fd3c5cdcfca30048a40b305a5ed6e5051f"
+}

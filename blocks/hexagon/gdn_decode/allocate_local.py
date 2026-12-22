@@ -1,0 +1,6 @@
+q = H.alloc_local((128,), "float32")
+k = H.alloc_local((128,), "float32")
+v = H.alloc_local((128,), "float32")
+u = H.alloc_local((128,), "float32")
+o = H.alloc_local((128,), "float32")
+H.annotate_layout({q: ROW, k: ROW, v: ROW, u: ROW, o: ROW})

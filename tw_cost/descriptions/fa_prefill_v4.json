@@ -1,0 +1,91 @@
+{
+  "schema": "tw-kernel-desc.v2",
+  "name": "fa_prefill",
+  "source": "tilelang/examples/hexagon/fa_prefill_v4/kernel.py, order=2 (qblock_stream), sloop=2, quad=1, fexp=1 (hand-written description). `ver` / `order` / `cold` are context values that let older measured versions share the version-independent coefficients: ver 1 = fa_prefill (attend, order 0), 2 = v3 quad without lane_sum, 3 = v3 quad with lane_sum (sloop 0), 4 = v3 tile-vector softmax (sloop 2), 5 = v4",
+  "shape_params": ["S", "H", "KVH"],
+  "tunables": ["BR", "BC", "store", "kn"],
+  "context": {"ver": 5, "order": 2, "cold": 0},
+  "threads": {"W": 6},
+  "derived": {
+    "G": "H // KVH", "D": "128", "stream": "1 if order == 2 else 0",
+    "knx": "1 if kn == 1 and order == 2 and S % BC == 0 else 0",
+    "nblk": "ceildiv(S, BC)",
+    "mask_loads": "1 / KVH if order != 0 and nblk <= 4 else 1"
+  },
+  "relax_min": {"knx": ["0", "kn"], "mask_loads": ["1 / KVH if order != 0 else 1"]},
+  "domains": {
+    "BR": {"min": "32", "max": "align_up(S, 32)", "step": "32"},
+    "BC": {"min": "64", "max": "align_up(S, 64)", "step": "64"},
+    "store": [0, 1], "kn": [0, 1]
+  },
+  "constraints": [
+    {"expr": "BR % 32 == 0", "reason": "BR: layout multiple 32 (physical_tile32 rows)"},
+    {"expr": "BC % 64 == 0", "reason": "BC: softmax_worker selects the sloop=2 body only for BC % 64 == 0; the sloop=0/1 bodies walk 64-column chunks and read past a BC that is not a multiple of 64"},
+    {"expr": "G % 2 == 0", "reason": "the quad softmax body and prepare_q need an even GQA group"},
+    {"expr": "kn == 0 or S % BC == 0", "reason": "kernel: kn is forced to 0 when seq % BC != 0 (same code as kn=0: duplicate point)"},
+    {"expr": "BR <= align_up(S, 32) and BC <= align_up(S, 64)", "reason": "a block larger than the sequence only costs on-chip memory"}
+  ],
+  "onchip_bytes_limit": 8388608,
+  "onchip_slack_per_buffer": 2047,
+  "onchip_fixed_bytes": 67583,
+  "buffers": [
+    {"name": "knb", "bytes": "2 * 128 * (BC if knx else 32) * 2"},
+    {"name": "q2", "bytes": "2 * (align_up(BR * G, 32) if stream else 32) * D * 2"},
+    {"name": "q_raw", "bytes": "G * BR * D * 2"},
+    {"name": "q", "bytes": "(32 if stream else align_up(BR * G, 32)) * D * 2"},
+    {"name": "k_raw", "bytes": "2 * BC * D * 2"},
+    {"name": "v_raw", "bytes": "2 * BC * D * 2"},
+    {"name": "k", "bytes": "2 * BC * D * 2"},
+    {"name": "v", "bytes": "2 * BC * D * 2"},
+    {"name": "scores", "bytes": "2 * align_up(BR * G, 32) * BC * 2"},
+    {"name": "probabilities", "bytes": "2 * align_up(BR * G, 32) * BC * 2"},
+    {"name": "output", "bytes": "2 * align_up(BR * G, 32) * D * 2"},
+    {"name": "output_row", "bytes": "align_up(BR * G, 32) * D * 2"},
+    {"name": "diagonal", "bytes": "2 * (align_up(BR * G, 32) // 32) * 2048"},
+    {"name": "inverse", "bytes": "(align_up(BR * G, 32) // 32) * 2048"},
+    {"name": "maxima", "bytes": "align_up(align_up(BR * G, 32), 64) * 4"},
+    {"name": "sums", "bytes": "align_up(align_up(BR * G, 32), 64) * 4"},
+    {"name": "scratch", "bytes": "W * 4 * align_up(BC, 128) * 2"},
+    {"name": "mask", "bytes": "4 * BR * BC * 2"},
+    {"name": "ostage", "bytes": "2 * G * (BR if store else 2) * 128 * 4"}
+  ],
+  "loops": [
+    {"name": "call", "total": "1", "tile": "1"},
+    {"name": "q", "parent": "call", "total": "S", "tile": "BR", "let": {"r": "G * q", "R": "align_up(G * q, 32)"}},
+    {"name": "h", "parent": "q", "total": "KVH", "tile": "1"},
+    {"name": "kv", "parent": "h", "total": "S", "tile": "BC"}
+  ],
+  "blocks": [
+    {"name": "call_fixed", "loop": "call", "kind": "coordinator", "op": "call", "work": "1"},
+    {"name": "cold_start", "loop": "call", "kind": "coordinator", "op": "cold_call", "work": "1", "when": "cold == 1"},
+    {"name": "q_block_fixed", "loop": "q", "kind": "coordinator", "op": "dispatch_stream", "work": "1", "when": "order == 2"},
+    {"name": "q_block_fixed_attend", "loop": "q", "kind": "coordinator", "op": "dispatch_attend", "work": "1", "when": "order != 2"},
+
+    {"name": "hmx_lead_qk", "loop": "q", "kind": "coordinator", "op": "hmx_lead_tile", "work": "(R // 32) * ceildiv(min(BC, S), 32) * 8 * (1 if stream else KVH)"},
+    {"name": "head_fixed", "loop": "h", "kind": "coordinator", "op": "dispatch_stream", "work": "2", "when": "order == 2"},
+    {"name": "head_fixed_attend", "loop": "h", "kind": "coordinator", "op": "dispatch_attend", "work": "2", "when": "order != 2"},
+    {"name": "inverse_diagonal", "loop": "h", "kind": "coordinator", "op": "inverse_row", "work": "r"},
+    {"name": "prepare_q_old", "loop": "h", "kind": "vector", "op": "prepare_q", "work": "ceildiv(G * q, 2)", "threads": "W", "when": "ver <= 4"},
+    {"name": "prepare_q", "loop": "h", "kind": "vector", "op": "prepare_q_pair", "work": "ceildiv(G * q, 2)", "threads": "W", "when": "ver == 5"},
+    {"name": "store_direct", "loop": "h", "kind": "vector", "op": "store_ddr", "work": "q", "size": "G", "threads": "W", "when": "store == 0"},
+    {"name": "store_stage", "loop": "h", "kind": "vector", "op": "store_vtcm", "work": "q", "size": "G", "threads": "W", "when": "store == 1"},
+    {"name": "norm_hmx", "loop": "h", "kind": "matrix", "op": "hmx_tile", "work": "(R // 32) * 4"},
+
+    {"name": "unit_fixed", "loop": "kv", "kind": "coordinator", "op": "dispatch_stream", "work": "3", "when": "order == 2"},
+    {"name": "unit_fixed_attend", "loop": "kv", "kind": "coordinator", "op": "dispatch_attend", "work": "3", "when": "order != 2"},
+    {"name": "prepare_v", "loop": "kv", "kind": "vector", "op": "prepare_v", "work": "ceildiv(kv, 32) * 16", "threads": "W"},
+    {"name": "prepare_k_scatter", "loop": "kv", "kind": "vector", "op": "prepare_k_tile", "work": "ceildiv(kv, 32) * 4", "threads": "W", "when": "knx == 0"},
+    {"name": "prepare_k_net", "loop": "kv", "kind": "vector", "op": "prepare_k_col", "work": "BC // 32", "threads": "W", "when": "knx == 1"},
+    {"name": "softmax_rows", "loop": "kv", "kind": "vector", "op": "softmax_row", "work": "ceildiv(r, 64)", "threads": "W", "when": "ver >= 2"},
+    {"name": "softmax_rows_v1", "loop": "kv", "kind": "vector", "op": "softmax_row_v1", "work": "ceildiv(r, 64)", "threads": "W", "when": "ver == 1"},
+    {"name": "softmax_v1", "loop": "kv", "kind": "vector", "op": "softmax_v1", "work": "ceildiv(r, 64)", "size": "ceildiv(kv, 64)", "threads": "W", "when": "ver == 1"},
+    {"name": "softmax_quad0", "loop": "kv", "kind": "vector", "op": "softmax_quad0", "work": "ceildiv(r, 64)", "size": "ceildiv(kv, 64)", "threads": "W", "when": "ver == 2"},
+    {"name": "softmax_quad", "loop": "kv", "kind": "vector", "op": "softmax_quad", "work": "ceildiv(r, 64)", "size": "ceildiv(kv, 64)", "threads": "W", "when": "ver == 3"},
+    {"name": "softmax_tv", "loop": "kv", "kind": "vector", "op": "softmax_tv", "work": "ceildiv(r, 64)", "size": "ceildiv(kv, 64)", "threads": "W", "when": "ver == 4"},
+    {"name": "softmax_v4", "loop": "kv", "kind": "vector", "op": "softmax_v4", "work": "ceildiv(r, 64)", "size": "ceildiv(kv, 64)", "threads": "W", "when": "ver == 5"},
+    {"name": "qk_pv_hmx", "loop": "kv", "kind": "matrix", "op": "hmx_tile", "work": "(R // 32) * ceildiv(kv, 32) * 8 + (R // 32) * 4"},
+    {"name": "hmx_readout", "loop": "kv", "kind": "matrix", "op": "hmx_out", "work": "(R // 32) * (ceildiv(kv, 32) + 4)"},
+    {"name": "kv_dma", "loop": "kv", "kind": "transfer", "op": "dma_kib", "work": "kv * D * 4 / 1024"},
+    {"name": "mask_dma", "loop": "kv", "kind": "transfer", "op": "dma_kib", "work": "q * kv * 2 * mask_loads / 1024"}
+  ]
+}

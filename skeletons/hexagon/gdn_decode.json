@@ -1,0 +1,71 @@
+{
+  "name": "hexagon.gdn_decode",
+  "slots": {
+    "dot128": {
+      "block": "hexagon/gdn_decode/dot128.py",
+      "source_lines": [
+        9,
+        14
+      ],
+      "scope": "module"
+    },
+    "allocate_local": {
+      "block": "hexagon/gdn_decode/allocate_local.py",
+      "source_lines": [
+        20,
+        25
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "prepare_inputs_gates": {
+      "block": "hexagon/gdn_decode/prepare_inputs_gates.py",
+      "source_lines": [
+        30,
+        34
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "project_state": {
+      "block": "hexagon/gdn_decode/project_state.py",
+      "source_lines": [
+        35,
+        43
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "build_delta": {
+      "block": "hexagon/gdn_decode/build_delta.py",
+      "source_lines": [
+        44,
+        48
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "compute_store_output": {
+      "block": "hexagon/gdn_decode/compute_store_output.py",
+      "source_lines": [
+        49,
+        53
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "update_state": {
+      "block": "hexagon/gdn_decode/update_state.py",
+      "source_lines": [
+        54,
+        56
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "allocate_state": {
+      "block": "hexagon/gdn_decode/allocate_state.py",
+      "source_lines": [
+        64,
+        67
+      ],
+      "scope": "enclosing DSL scope"
+    }
+  },
+  "contract": "Blocks share the original DSL variable, layout, dtype and numeric contracts. Replace only compatible fragments.",
+  "fixed_structure": "Original control flow, worker dispatch, asynchronous dependencies and slot lifetimes remain in the skeleton unless contained in a complete block."
+}

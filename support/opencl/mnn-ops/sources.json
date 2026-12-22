@@ -1,0 +1,89 @@
+{
+  "mnn_commit": "7e3c6fb5225d3ccf22807ee641332669df34650d",
+  "patch": "none; build options only",
+  "files": {
+    "matmul_buf.cl": {
+      "source": "source/backend/opencl/execution/cl/matmul_buf.cl",
+      "sha256": "0785e89dc9f11e0f14bfed1a25696341fb7f7dafbec4a595a320e6fc1cd6a399"
+    },
+    "matmul_local_buf.cl": {
+      "source": "source/backend/opencl/execution/cl/matmul_local_buf.cl",
+      "sha256": "59e1bbbcc8d1de3e4219ec50f92567e78419e8e289c3c02fc788ecf47aa925a9"
+    },
+    "attention_flash_decode_partial_buf.cl": {
+      "source": "source/backend/opencl/execution/cl/attention_flash_decode_partial_buf.cl",
+      "sha256": "66c4b37b1f75a0dbd1043cc472a9d4d7f0c7a62853d7daca2b107379d1a559b9"
+    },
+    "attention_flash_decode_reduce_buf.cl": {
+      "source": "source/backend/opencl/execution/cl/attention_flash_decode_reduce_buf.cl",
+      "sha256": "866de5ab21d9ca9c52aaf57e15e2c078c7680bfe42b7d4a2b499f3feb0138795"
+    },
+    "linear_attention_buf.cl": {
+      "source": "source/backend/opencl/execution/cl/linear_attention_buf.cl",
+      "sha256": "ddc63b93cbda5f6da91c8268789fa440352c6afe146e94020b1d3374c3f84378"
+    },
+    "MatmulBufExecution.cpp": {
+      "source": "source/backend/opencl/execution/buffer/MatmulBufExecution.cpp",
+      "sha256": "716d0399f2c2d5da1280f46fd710073ee330d78419ca03d56646853244edc93c"
+    },
+    "AttentionBufExecution.cpp": {
+      "source": "source/backend/opencl/execution/buffer/AttentionBufExecution.cpp",
+      "sha256": "c3cbe5725f61ffcbd7bd6cfa7857c55e32b20bdf91b9ea65e66f2b7ff08c2edc"
+    },
+    "LinearAttentionBufExecution.cpp": {
+      "source": "source/backend/opencl/execution/buffer/LinearAttentionBufExecution.cpp",
+      "sha256": "26f1d5ddbe3a71d2b048cc4c052925e3b6c23783a53abf55c873718af80657d7"
+    },
+    "LICENSE.txt": {
+      "source": "LICENSE.txt",
+      "sha256": "a830d59c4f98d110e0540d0581efada06192ba6e798434307d1794b07a290302"
+    }
+  },
+  "current_artifact": "${PROJECT_ROOT}/hexagon-build/results/current-generated-currentfinal-r2-20261026",
+  "shapes": {
+    "gemm_prefill": {
+      "X": {
+        "shape": [
+          960,
+          4096
+        ],
+        "dtype": "float16"
+      },
+      "W": {
+        "shape": [
+          4096,
+          4096
+        ],
+        "dtype": "float16"
+      },
+      "Y": {
+        "shape": [
+          960,
+          4096
+        ],
+        "dtype": "float32"
+      }
+    },
+    "gemm_decode": {
+      "X": {
+        "shape": [
+          4096
+        ],
+        "dtype": "float16"
+      },
+      "W": {
+        "shape": [
+          4096,
+          4096
+        ],
+        "dtype": "float16"
+      },
+      "Y": {
+        "shape": [
+          4096
+        ],
+        "dtype": "float32"
+      }
+    }
+  }
+}

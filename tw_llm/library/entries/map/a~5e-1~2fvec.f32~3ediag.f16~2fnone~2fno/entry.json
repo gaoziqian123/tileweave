@@ -1,0 +1,9 @@
+{
+ "address": "map/a^-1/vec.f32>diag.f16/none/no",
+ "source": "fa_prefill.invert_sums (runs/fill-1/round1/invert_sums.py)",
+ "price": {
+  "hexagon-v81": {
+   "invert_row": "coordinator:inverse_row_known"
+  }
+ }
+}

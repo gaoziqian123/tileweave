@@ -1,0 +1,30 @@
+{
+ "address": "softmax_online/a/tile.f16+vec.f32+vec.f32>diag.f16+tile.f16+vec.f32+vec.f32/none/no",
+ "source": "softmax_nomask (runs/near-fill/softmax_nomask-with-2/softmax_nomask.py)",
+ "price": {
+  "hexagon-v81": {
+   "softmax_nomask_group": 1.12342,
+   "softmax_nomask_cell": 0.71086
+  }
+ },
+ "measured": {
+  "hexagon-v81": {
+   "phone": "${DEVICE_SERIAL}",
+   "sessions": [
+    "hexagon-build/results/dev-single-block-20261216/pack-near/sessions/s1"
+   ],
+   "implementation": "smw2",
+   "max_held_error": 0.0242,
+   "ops": {
+    "softmax_nomask_group": {
+     "unit": "没有 mask 的在线 softmax 中，64 行一组的固定开销。一组不能再拆给两个线程",
+     "contention": "softmax"
+    },
+    "softmax_nomask_cell": {
+     "unit": "没有 mask 的在线 softmax 中，64 行 × 64 列的主体计算；列数不满 64 按 64 算。块大小在列方向必须是 64 的倍数",
+     "contention": "softmax"
+    }
+   }
+  }
+ }
+}

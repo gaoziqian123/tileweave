@@ -1,0 +1,46 @@
+{
+  "schema": "tw-kernel-desc.v2",
+  "name": "gemm_prefill_packed",
+  "source": "tilelang/examples/hexagon/gemm_prefill_packed_v2/kernel.py (hand-written description, one block per work_run / hmx_submit / dma_submit of the kernel)",
+  "shape_params": ["M", "N", "K"],
+  "tunables": ["BR", "BC", "out_stage", "act_slots"],
+  "threads": {"W": 6},
+  "domains": {
+    "BR": {"min": "32", "max": "align_up(M, 32)", "step": "32"},
+    "BC": {"min": "32", "max": "align_up(N, 32)", "step": "32"},
+    "out_stage": [0, 1], "act_slots": [1, 2]
+  },
+  "constraints": [
+    {"expr": "BR % 32 == 0 and BC % 32 == 0", "reason": "BR and BC are 32x32 HMX tile multiples (A32/B32/C32 layouts)"},
+    {"expr": "N % 32 == 0 and K % 32 == 0", "reason": "the B32 weight has whole tiles; explicit DMA descriptors move cols*K elements"}
+  ],
+  "onchip_bytes_limit": 8388608,
+  "onchip_slack_per_buffer": 2047,
+  "onchip_fixed_bytes": 67583,
+  "buffers": [
+    {"name": "staging", "bytes": "W * act_slots * 2 * K * 2"},
+    {"name": "A",  "bytes": "BR * K * 2"},
+    {"name": "B",  "bytes": "3 * BC * K * 2"},
+    {"name": "C",  "bytes": "2 * BR * BC * 2"},
+    {"name": "Ys", "bytes": "2 * BR * BC * 4", "when": "out_stage == 1"}
+  ],
+  "loops": [
+    {"name": "call", "total": "1", "tile": "1"},
+    {"name": "m", "parent": "call", "total": "M", "tile": "BR"},
+    {"name": "n", "parent": "m", "total": "N", "tile": "BC", "pipeline_root": "m"}
+  ],
+  "blocks": [
+    {"name": "call_fixed",   "loop": "call", "kind": "coordinator", "op": "call", "work": "1"},
+    {"name": "activation2",  "loop": "m", "kind": "vector", "op": "pack_act2", "work": "ceildiv(m, 32) * 16", "size": "K / 1024", "threads": "W", "when": "act_slots == 2"},
+    {"name": "activation1",  "loop": "m", "kind": "vector", "op": "pack_act1", "work": "ceildiv(m, 32) * 16", "size": "K / 1024", "threads": "W", "when": "act_slots == 1"},
+    {"name": "pass_fixed",   "loop": "m", "kind": "coordinator", "op": "dispatch", "work": "1"},
+    {"name": "weight_dma",   "loop": "n", "kind": "transfer", "op": "dma_kib", "work": "n * K * 2 / 1024"},
+    {"name": "output_dma",   "loop": "n", "kind": "transfer", "op": "dma_kib", "work": "m * n * 4 / 1024", "when": "out_stage == 1"},
+    {"name": "output_dma_rows", "loop": "n", "kind": "transfer", "op": "dma_row", "work": "m", "when": "out_stage == 1"},
+    {"name": "hmx",          "loop": "n", "kind": "matrix", "op": "hmx_tile", "work": "ceildiv(m, 32) * ceildiv(n, 32) * (K // 32)"},
+    {"name": "hmx_readout",  "loop": "n", "kind": "matrix", "op": "hmx_out", "work": "ceildiv(m, 32) * ceildiv(n, 32)"},
+    {"name": "store_stage",  "loop": "n", "kind": "vector", "op": "unpack_vtcm", "work": "m // 2", "size": "n / 32", "threads": "W", "when": "out_stage == 1"},
+    {"name": "store_direct", "loop": "n", "kind": "vector", "op": "unpack_ddr", "work": "m // 2", "size": "n / 32", "threads": "W", "when": "out_stage == 0"},
+    {"name": "chunk_fixed",  "loop": "n", "kind": "coordinator", "op": "dispatch", "work": "1"}
+  ]
+}

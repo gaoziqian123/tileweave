@@ -1,0 +1,16 @@
+{
+  "name": "hexagon.gdn_decode",
+  "skeleton": "hexagon/gdn_decode.py.tmpl",
+  "bindings": {
+    "dot128": "hexagon/gdn_decode/dot128.py",
+    "allocate_local": "hexagon/gdn_decode/allocate_local.py",
+    "prepare_inputs_gates": "hexagon/gdn_decode/prepare_inputs_gates.py",
+    "project_state": "hexagon/gdn_decode/project_state.py",
+    "build_delta": "hexagon/gdn_decode/build_delta.py",
+    "compute_store_output": "hexagon/gdn_decode/compute_store_output.py",
+    "update_state": "hexagon/gdn_decode/update_state.py",
+    "allocate_state": "hexagon/gdn_decode/allocate_state.py"
+  },
+  "source": "tilelang/examples/hexagon/gdn_decode/kernel.py",
+  "source_sha256": "82fa7dc643b3cd2c89d14a68ef7f82b37d1adc75348063c702af12d5307e30c8"
+}

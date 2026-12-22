@@ -1,0 +1,49 @@
+{
+ "block": "layout_k",
+ "prompt": "把 K 转置并重排成 tile，作为 Q·K^T 的右矩阵。最后一块不满时补零。",
+ "functions": [
+  {
+   "signature": "@H.worker\ndef prepare_k(tid, nworkers, k_raw, k_tiles, kv_rows, layout):",
+   "when": "K/V 总长不能被 BC 整除时，所有块都用它（block_info 里的 pack_tile_transposed）"
+  },
+  {
+   "signature": "@H.worker\ndef prepare_kn(tid, nworkers, k_raw, k_t, BC):",
+   "when": "K/V 总长能被 BC 整除时用它，每块都是满的（block_info 里的 pack_strip_transposed）"
+  }
+ ],
+ "params": {
+  "k_raw": "读。float16 [BC, 128]，普通行格式，行是 token",
+  "k_tiles": "写（prepare_k）。float16 [BC, 128]，逻辑下标与 k_raw 相同，转置只发生在每个 tile 内部：tile32，zip=2（见 language.md 第 3 节），tile 按行优先，inner_transpose=True，布局对象是参数 layout",
+  "k_t": "写（prepare_kn）。float16 [128, BC]，k_t[d, j] = k_raw[j, d]。tile32，zip=2（见 language.md 第 3 节），tile 按列优先，没有 tile 内转置，布局已由外层标注",
+  "kv_rows": "这一段实际的 token 数，整数，可能小于 BC，也可能不是 32 的倍数",
+  "BC": "满块长度，编译期常量，64 的倍数",
+  "layout": "k_tiles 的布局对象"
+ },
+ "block_info": {
+  "engine": "vector",
+  "parallel": "ceildiv(kv_rows, 32) if S % BC == 0 and BC % 32 == 0 else ceildiv(kv_rows, 32) * (D // 32)",
+  "work": [
+   {
+    "op": "pack_strip_transposed",
+    "amount": "1 if S % BC == 0 and BC % 32 == 0 else 0"
+   },
+   {
+    "op": "pack_tile_transposed",
+    "amount": "0 if S % BC == 0 and BC % 32 == 0 else 1"
+   }
+  ],
+  "memory": {
+   "k_tiles": "align_up(BC, 32) * D * 2"
+  },
+  "temps": {},
+  "limits": []
+ },
+ "block_info_names": "S 序列长度，H / KVH 是 query / K/V head 数，G = H // KVH，D = 128，BR / BC 是 query 段和 K/V 段的满块长度，q_rows / kv_rows 是实际长度；运行时 threads = nworkers",
+ "numerics": [
+  "只搬数据，逐位相同"
+ ],
+ "notes": [
+  "prepare_k：每个 tile 行是 32 个 token × 128，即 4 个 tile。有效的最后一个 tile 行里，kv_rows 之后的行必须写成 0；再往后的 tile 行不用写",
+  "两个函数写在同一个文件里"
+ ]
+}

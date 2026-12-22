@@ -1,0 +1,5 @@
+aa = H.broadcast(decay, "float32", shape=(128,))
+bb = H.broadcast(beta, "float32", shape=(128,))
+qkv = H.broadcast(qk, "float32", shape=(128,))
+uu = bb * (H.load_vector(v[:128]) - aa * sk)
+H.store_vector(u[:128], uu)

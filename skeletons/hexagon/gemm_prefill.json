@@ -1,0 +1,47 @@
+{
+  "name": "hexagon.gemm_prefill",
+  "slots": {
+    "prepare_activation": {
+      "block": "hexagon/gemm_prefill/prepare_activation.py",
+      "source_lines": [
+        12,
+        26
+      ],
+      "scope": "module"
+    },
+    "prepare_weight": {
+      "block": "hexagon/gemm_prefill/prepare_weight.py",
+      "source_lines": [
+        29,
+        38
+      ],
+      "scope": "module"
+    },
+    "store_output": {
+      "block": "hexagon/gemm_prefill/store_output.py",
+      "source_lines": [
+        41,
+        51
+      ],
+      "scope": "module"
+    },
+    "allocate_buffers": {
+      "block": "hexagon/gemm_prefill/allocate_buffers.py",
+      "source_lines": [
+        59,
+        66
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "submit_gemm": {
+      "block": "hexagon/gemm_prefill/submit_gemm.py",
+      "source_lines": [
+        82,
+        83
+      ],
+      "scope": "enclosing DSL scope"
+    }
+  },
+  "contract": "Blocks share the original DSL variable, layout, dtype and numeric contracts. Replace only compatible fragments.",
+  "fixed_structure": "Original control flow, worker dispatch, asynchronous dependencies and slot lifetimes remain in the skeleton unless contained in a complete block."
+}

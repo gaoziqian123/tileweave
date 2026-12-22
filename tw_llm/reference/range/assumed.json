@@ -1,0 +1,7 @@
+{
+ "scan_64": {
+  "contention": "main",
+  "price": 0.002,
+  "unit": "ASSUMED, not measured: 读 1 行里的 64 个 float16，和界限比较，并到结果里"
+ }
+}

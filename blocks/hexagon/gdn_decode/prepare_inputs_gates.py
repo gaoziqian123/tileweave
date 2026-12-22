@@ -1,0 +1,5 @@
+H.copy(dst=q, src=Q[hk, t], cast="float32", numeric="rebias_compat")
+H.copy(dst=k, src=K[hk, t], cast="float32", numeric="rebias_compat")
+H.copy(dst=v, src=V[hv, t], cast="float32", numeric="rebias_compat")
+decay = H.exp(H.scalar_cast(gates[hv, t], "float32", numeric="gate_compat"), numeric="libm_expf")
+beta = H.scalar_cast(betas[hv, t], "float32", numeric="gate_compat")

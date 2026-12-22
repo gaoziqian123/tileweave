@@ -1,0 +1,38 @@
+{
+ "block": "layout_v",
+ "prompt": "把 V 重排成 tile，作为 P·V 的右矩阵，不转置，tile 按列优先排列。最后一块不满时补零。",
+ "functions": [
+  {
+   "signature": "@H.worker\ndef prepare_v(tid, nworkers, v_raw, v_tiles, kv_rows, layout):",
+   "when": "总是"
+  }
+ ],
+ "params": {
+  "v_raw": "读。float16 [BC, 128]，普通行格式，行是 token",
+  "v_tiles": "写。float16 [BC, 128]，逻辑下标与 v_raw 相同。tile32，zip=2（见 language.md 第 3 节），tile 按列优先，没有 tile 内转置，布局对象是参数 layout",
+  "kv_rows": "这一段实际的 token 数，整数，可能小于 BC，也可能不是 32 的倍数，可能是奇数",
+  "layout": "v_tiles 的布局对象"
+ },
+ "block_info": {
+  "engine": "vector",
+  "parallel": "ceildiv(kv_rows, 2)",
+  "work": [
+   {
+    "op": "pack_pair_colmajor",
+    "amount": "1"
+   }
+  ],
+  "memory": {
+   "v_tiles": "align_up(BC, 32) * D * 2"
+  },
+  "temps": {},
+  "limits": []
+ },
+ "block_info_names": "S 序列长度，H / KVH 是 query / K/V head 数，G = H // KVH，D = 128，BR / BC 是 query 段和 K/V 段的满块长度，q_rows / kv_rows 是实际长度；运行时 threads = nworkers",
+ "numerics": [
+  "只搬数据，逐位相同"
+ ],
+ "notes": [
+  "有效的最后一个 32 行组里，kv_rows 之后的行必须写成 0；再往后的行不用写"
+ ]
+}

@@ -1,0 +1,36 @@
+{
+ "block": "convert_out",
+ "prompt": "把结果从 tile 格式的 float16 转成普通行格式的 float32，放在片上，排列和输出张量一致（先 head 后 token）。\n同一个 token 的几个 head 由同一个线程处理。",
+ "functions": [
+  {
+   "signature": "@H.worker\ndef store_output(tid, nworkers, src, dst, tokens, gqa):",
+   "when": "总是"
+  }
+ ],
+ "params": {
+  "src": "读。float16 [tokens * gqa, 128]，行 = t * gqa + h。tile32，zip=2（见 language.md 第 3 节），tile 按行优先，布局已由外层标注",
+  "dst": "写。float32 [gqa, tokens, 128]，普通行格式，dst[h, t, :]",
+  "tokens": "这一段实际的 token 数，整数",
+  "gqa": "每组 query head 数，编译期常量，偶数"
+ },
+ "block_info": {
+  "engine": "vector",
+  "parallel": "q_rows",
+  "work": [
+   {
+    "op": "unpack_row",
+    "amount": "G"
+   }
+  ],
+  "memory": {
+   "out_stage": "BR * G * D * 4"
+  },
+  "temps": {},
+  "limits": []
+ },
+ "block_info_names": "S 序列长度，H / KVH 是 query / K/V head 数，G = H // KVH，D = 128，BR / BC 是 query 段和 K/V 段的满块长度，q_rows / kv_rows 是实际长度；运行时 threads = nworkers",
+ "numerics": [
+  "float16 到 float32 是精确转换"
+ ],
+ "notes": []
+}

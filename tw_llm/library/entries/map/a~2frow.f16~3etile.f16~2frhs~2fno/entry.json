@@ -1,0 +1,9 @@
+{
+ "address": "map/a/row.f16>tile.f16/rhs/no",
+ "source": "fa_prefill.layout_v (runs/fill-1/round1/layout_v.py)",
+ "price": {
+  "hexagon-v81": {
+   "pack_pair_colmajor": "vector:prepare_v"
+  }
+ }
+}

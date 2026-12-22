@@ -1,0 +1,48 @@
+"""GEMV DSL：双行 dot 与显式 DMA 预取。
+
+Y 遵循调用方 binding；batch3 actual-bindings 使用 FP32，与 reference 输出类型一致。
+batch2 的旧 FP16 binding 包含额外最终舍入，旧证据保持不变。
+"""
+from __future__ import annotations
+
+from tilelang.hexagon import language as H
+
+ROW = H.layout.row_major()
+
+
+@H.worker
+def gemv_worker(tid, nworkers, X, W, Y, weight_cache, N, K):
+    {{block:partition_rows}}
+    # 8行一组整块 DMA：2 个槽位双缓冲，计算第 g 组时第 g+1 组在途。
+    ready = H.alloc_ticket_array(2, engine="dma")
+    for group in H.serial(0, H.min(2, H.ceildiv(last - first, 8))):
+        start = first + group * 8
+        count = H.min(8, last - start)
+        ready[group] = H.dma_submit(
+            weight_cache[tid, group * 8:group * 8 + count, :K],
+            W[start:start + count, :],
+        )
+    for row in H.serial(first, last, 2):
+        base = row - first
+        slot = (base // 8) % 2
+        if base % 8 == 0:
+            H.wait_dma(ready[slot])
+        crow = base % 16
+        {{block:dot_pair}}
+        {{block:reduce_store}}
+        if (base % 8 == 6) or (row + 2 >= last):
+            nxt = first + ((base // 8) + 2) * 8
+            if nxt < last:
+                count = H.min(8, last - nxt)
+                ready[slot] = H.dma_submit(
+                    weight_cache[tid, slot * 8:slot * 8 + count, :K],
+                    W[nxt:nxt + count, :],
+                )
+
+
+@H.prim_func
+def gemm_decode(X: H.Tensor, W: H.Tensor, Y: H.Tensor, N, K, workers=6):
+    H.annotate_layout({X: ROW, W: ROW, Y: ROW})
+    {{block:prepare_input}}
+    H.work_run(gemv_worker, H.min(workers, H.ceildiv(N, 2)), input_cache, W, Y, weight_cache, N, K)
+    H.drain()

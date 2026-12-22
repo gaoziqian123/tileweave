@@ -1,0 +1,67 @@
+{
+ "block": "softmax",
+ "prompt": "在线 softmax：K/V 是一段一段来的，每行记住到目前为止的最大值 maxima 和指数和 sums（都是 float32）。\n对这一段分数：加 mask，求每行最大值并和旧的 maxima 取大者，减去它再取指数，得到 probs（格式同 scores）。\n最大值变大时，以前的和要乘一个缩放系数；更新 maxima 和 sums。\n每行的缩放系数写到 rescale，它是对角阵，只存对角线上的 tile，给下一步的矩阵引擎用。\n实现上每个线程一次处理 4 行，需要自己的 float16 临时缓冲：先存这 4 行加过 mask 的分数，长度是整段 K/V 补齐到 128 个元素，\n知道最大值后再读回来算指数。",
+ "functions": [
+  {
+   "signature": "@H.worker\ndef softmax_worker(tid, nworkers, scores, probabilities, maxima, sums, diagonal, mask, scratch, rows, kv_rows, BC, gqa):",
+   "when": "总是"
+  }
+ ],
+ "params": {
+  "scores": "读。float16 [行数, BC]，行 = t * gqa + h；行数是 BR * gqa 补齐到 32 的倍数。tile32，zip=2（见 language.md 第 3 节），tile 按行优先，布局已由外层标注",
+  "probabilities": "写，即 prompt 里的 probs。形状和布局同 scores",
+  "maxima": "读写。float32 [行数补齐到 64]，外层在每个 head 的第一段之前填成 -10000.0",
+  "sums": "读写。float32，长度同 maxima，外层在每个 head 的第一段之前填成 0",
+  "diagonal": "写，即 prompt 里的 rescale。float16 [行数 // 32, 32, 32]，只存对角 tile。非对角元素外层已清零，必须保持 0",
+  "mask": "读，可选（用 H.present 判断）。float16 [BR, BC]，普通行格式，第 t 行是第 t 个 token，组内各 head 共用",
+  "scratch": "线程私有临时缓冲。float16 [nworkers, 4, BC 补齐到 128]，普通行格式，第一维用 tid",
+  "rows": "实际行数 = 实际 token 数 * gqa。类型不是 int32，先 H.scalar_cast(rows, \"int32\")",
+  "kv_rows": "这一段实际的 token 数，同样要先转成 int32；可能小于 BC，也可能不是 64 的倍数",
+  "BC": "满块长度，编译期常量，64 的倍数",
+  "gqa": "每组 query head 数，编译期常量，偶数；可能不是 4 的倍数，这时一次处理的 4 行跨两个 token"
+ },
+ "block_info": {
+  "engine": "vector",
+  "parallel": "ceildiv(q_rows * G, 64)",
+  "work": [
+   {
+    "op": "softmax_group",
+    "amount": "1"
+   },
+   {
+    "op": "softmax_cell",
+    "amount": "ceildiv(kv_rows, 64)"
+   }
+  ],
+  "memory": {
+   "probs": "align_up(BR * G, 32) * align_up(BC, 32) * 2",
+   "rescale": "ceildiv(BR * G, 32) * 2048",
+   "maxima": "align_up(BR * G, 64) * 4",
+   "sums": "align_up(BR * G, 64) * 4"
+  },
+  "temps": {
+   "masked_scores": "threads * 4 * align_up(BC, 128) * 2"
+  },
+  "limits": [
+   {
+    "expr": "BC % 64 == 0",
+    "reason": "softmax_cell 要求块大小在列方向（K/V 段长度）是 64 的倍数"
+   }
+  ]
+ },
+ "block_info_names": "S 序列长度，H / KVH 是 query / K/V head 数，G = H // KVH，D = 128，BR / BC 是 query 段和 K/V 段的满块长度，q_rows / kv_rows 是实际长度；运行时 threads = nworkers",
+ "numerics": [
+  "scores 已经乘过 log2(e)，所以指数用 2^x：H.exp2(..., numeric=\"hvx_f16_neg_fixed\")，自变量恒 <= 0",
+  "mask 是自然对数域的加性 mask，加之前要乘 log2(e)，float16 位模式 0x3DC5；乘和加都用 float16",
+  "mask <= -16（位模式 0xCC00）一律当作负无穷",
+  "“负无穷”用 float16 最小值 -65504（位模式 0xFBFF）表示，不用真正的 Inf；kv_rows 之后的列也按负无穷处理，对应的 probs 必须是 0",
+  "maxima、sums 和行和都用 float32；行和不要先舍入成 float16",
+  "分数与最大值相减用 float16；float32 转 float16 用 H.cast(..., numeric=\"qf32_convert\")",
+  "缩放系数 = 2^(旧 maxima - 新 maxima)，用同一个 exp2；新 sums = 旧 sums * 系数 + 这一段的行和",
+  "不要求和参考逐位相同，整个 kernel 的误差要满足 NMSE <= 5e-4"
+ ],
+ "notes": [
+  "rows 之后、补齐范围内的行是填充行，写什么都行，但不能是 NaN 或 Inf，也不能越界；如果按整组更新 maxima / sums，填充行的值要保持有限",
+  "这是整个 kernel 里最耗时的块。kv_rows 等于 BC 是绝大多数情况，值得按 language.md 第 8 节为它单独特化"
+ ]
+}

@@ -1,0 +1,5 @@
+{"written": "before any answer was seen",
+ "writers": {"w1": "opus, original text", "w2": "opus, rewrite 1", "w3": "opus, rewrite 2", "w4": "sonnet, original text", "w5": "sonnet, rewrite 1"},
+ "hit": "address equals the reference address", "pass": {"hit rate over all 125 answers": ">= 0.90", "false hits (address equals that of a different block)": "0"},
+ "also reported": ["hit rate per writer", "wrong fields", "pairs of writers that give the same address"],
+ "rounds": "one; if the protocol is changed afterwards, the new result is reported as a second round next to the first"}

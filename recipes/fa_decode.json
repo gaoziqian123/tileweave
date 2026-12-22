@@ -1,0 +1,16 @@
+{
+  "name": "hexagon.fa_decode",
+  "skeleton": "hexagon/fa_decode.py.tmpl",
+  "bindings": {
+    "qk32": "hexagon/fa_decode/qk32.py",
+    "init_state": "hexagon/fa_decode/init_state.py",
+    "compute_qk": "hexagon/fa_decode/compute_qk.py",
+    "apply_mask": "hexagon/fa_decode/apply_mask.py",
+    "softmax_update": "hexagon/fa_decode/softmax_update.py",
+    "pv_update": "hexagon/fa_decode/pv_update.py",
+    "normalize_store": "hexagon/fa_decode/normalize_store.py",
+    "allocate_buffers": "hexagon/fa_decode/allocate_buffers.py"
+  },
+  "source": "tilelang/examples/hexagon/fa_decode/kernel.py",
+  "source_sha256": "fecc885b87ed3abb43c2ef0eb7b37bd7a33a24c06e5a4ec3bb5a0f8a996b1a57"
+}

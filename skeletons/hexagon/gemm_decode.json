@@ -1,0 +1,39 @@
+{
+  "name": "hexagon.gemm_decode",
+  "slots": {
+    "partition_rows": {
+      "block": "hexagon/gemm_decode/partition_rows.py",
+      "source_lines": [
+        15,
+        16
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "dot_pair": {
+      "block": "hexagon/gemm_decode/dot_pair.py",
+      "source_lines": [
+        32,
+        41
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "reduce_store": {
+      "block": "hexagon/gemm_decode/reduce_store.py",
+      "source_lines": [
+        42,
+        49
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "prepare_input": {
+      "block": "hexagon/gemm_decode/prepare_input.py",
+      "source_lines": [
+        63,
+        69
+      ],
+      "scope": "enclosing DSL scope"
+    }
+  },
+  "contract": "Blocks share the original DSL variable, layout, dtype and numeric contracts. Replace only compatible fragments.",
+  "fixed_structure": "Original control flow, worker dispatch, asynchronous dependencies and slot lifetimes remain in the skeleton unless contained in a complete block."
+}

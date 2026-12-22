@@ -1,0 +1,31 @@
+{
+  "name": "opencl.fa_decode_reduce",
+  "language": "opencl-c",
+  "skeleton": "opencl/fa_decode_reduce.cl.tmpl",
+  "bindings": {
+    "initialize": "opencl/fa_decode_reduce/initialize.cl",
+    "merge": "opencl/fa_decode_reduce/merge.cl",
+    "output": "opencl/fa_decode_reduce/output.cl"
+  },
+  "source": "gpu/mnn-ops/attention_flash_decode_reduce_buf.cl",
+  "source_sha256": "866de5ab21d9ca9c52aaf57e15e2c078c7680bfe42b7d4a2b499f3feb0138795",
+  "source_lines": {
+    "initialize": [
+      204,
+      218
+    ],
+    "merge": [
+      219,
+      244
+    ],
+    "output": [
+      245,
+      254
+    ]
+  },
+  "mnn_commit": "7e3c6fb5225d3ccf22807ee641332669df34650d",
+  "evidence": "gpu/mnn-ops/report.json",
+  "license": "support/opencl/mnn-ops/LICENSE.txt",
+  "precision": "FP16 FLOAT storage; FP32 COMPUTE_FLOAT; local GEMM half4 dot then float accumulation",
+  "companion_recipe": null
+}

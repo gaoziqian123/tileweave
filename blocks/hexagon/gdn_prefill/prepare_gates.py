@@ -1,0 +1,11 @@
+eG = H.alloc_scalar_array(32, "float32")
+inv = H.alloc_scalar_array(32, "float32")
+beta = H.alloc_scalar_array(32, "float32")
+G = H.scalar("float32", 0.0)
+for i in H.serial(32):
+    G += H.scalar_cast(gates[hv, t0 + i], "float32", numeric="gate_compat")
+    clamped = H.max_scalar(G, -60.0)
+    eG[i] = H.exp(clamped, numeric="libm_expf")
+    inv[i] = H.exp(-clamped, numeric="libm_expf")
+    beta[i] = H.scalar_cast(betas[hv, t0 + i], "float32", numeric="gate_compat")
+eGC = H.exp(H.max_scalar(G, -60.0), numeric="libm_expf")

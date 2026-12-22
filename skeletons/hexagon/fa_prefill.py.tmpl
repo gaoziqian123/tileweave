@@ -1,0 +1,113 @@
+"""FA prefill 源 DSL：显式保留 self softmax 的 qf32 转换边界。"""
+from __future__ import annotations
+
+from tilelang.hexagon import language as H
+
+ROW = H.layout.row_major()
+BR = 32
+BC = 64
+PADDED_ROWS = (BR * 4 + 31) // 32 * 32
+Q32 = H.layout.physical_tile32(zip=2, tile_order="row", byte_row_stride=8192, byte_column_stride=2048, slot_plane_stride=PADDED_ROWS * 256, slot_bytes=PADDED_ROWS * 256, padded_rows=PADDED_ROWS)
+K32 = H.layout.physical_tile32(zip=2, tile_order="row", inner_transpose=True, byte_row_stride=8192, byte_column_stride=2048, slot_plane_stride=BC * 256, slot_bytes=BC * 256)
+V32 = H.layout.physical_tile32(zip=2, tile_order="column", byte_row_stride=2048, byte_column_stride=BC * 64, slot_plane_stride=BC * 256, slot_bytes=BC * 256)
+# One score/probability plane is padded_rows * BC * sizeof(FP16).
+S32 = H.layout.physical_tile32(zip=2, tile_order="row", byte_row_stride=BC * 64, byte_column_stride=2048, slot_plane_stride=PADDED_ROWS * BC * 2, slot_bytes=PADDED_ROWS * BC * 2, padded_rows=PADDED_ROWS)
+O32 = H.layout.physical_tile32(zip=2, tile_order="column", byte_row_stride=2048, byte_column_stride=PADDED_ROWS * 64, slot_plane_stride=PADDED_ROWS * 256, slot_bytes=PADDED_ROWS * 256, padded_rows=PADDED_ROWS)
+O_ROW32 = H.layout.physical_tile32(zip=2, tile_order="row", byte_row_stride=8192, byte_column_stride=2048, slot_plane_stride=PADDED_ROWS * 256, slot_bytes=PADDED_ROWS * 256, padded_rows=PADDED_ROWS)
+
+
+{{block:alloc_fa_buffers}}
+
+
+{{block:dma_cache}}
+
+
+{{block:prefetch_kv}}
+
+
+{{block:prefetch_next}}
+
+
+{{block:build_inverse_diagonal}}
+
+
+{{block:softmax_update}}
+
+
+{{block:prepare_q}}
+
+
+{{block:prepare_k}}
+
+
+{{block:prepare_v}}
+
+
+{{block:store_output}}
+
+
+@H.prim_func
+def fa_prefill(Q: H.Tensor, K: H.Tensor, V: H.Tensor, mask: H.Tensor, output: H.Tensor, seq, BR=32, BC=64, workers=6, scale=0.0883883476):
+    H.annotate_layout({Q: ROW, K: ROW, V: ROW, mask: ROW, output: ROW})
+    # 普通 inline helper 展开为独立分配，不生成运行时 FA 黑盒。
+    b = alloc_fa_buffers(BR=BR, BC=BC, dim=128, workers=workers, seq=seq)
+    {{block:prepare_scale}}
+    H.annotate_layout({b.q: Q32, b.k: K32, b.v: V32, b.scores: S32, b.probabilities: S32,
+                       b.output: O32, b.output_row: O_ROW32})
+    for q_start in H.serial(0, seq, BR):
+        mask_cache = dma_cache(slots=4)
+        q_rows = H.min(BR, seq - q_start)
+        rows = q_rows * 4
+        for kv_head in H.serial(0, 8):
+            # Qwen3 GQA maps four query heads to one KV head.  Keep the DMA
+            # source and the four-head VTCM staging contract identical to the
+            # self kernel: [kv_head*4:kv_head*4+4, q_start:q_start+q_rows, :].
+            qt = H.dma_submit(dst=b.q_raw, src=Q[kv_head * 4:kv_head * 4 + 4,
+                                                   q_start:q_start + q_rows, :],
+                              slot=0, rows=4, row_elements=q_rows * 128,
+                              src_offset=(kv_head * 4 * seq + q_start) * 256,
+                              dst_offset=0, src_stride=seq * 256,
+                              dst_stride=q_rows * 256, completion="wait_dma")
+            transfers = prefetch_kv(K, V, mask, b, kv_head, q_start, seq, BR, BC, mask_cache)
+            H.wait_dma(qt)
+            H.work_run(prepare_q, workers, b.q_raw, b.q, q_rows)
+            head_slot = 0
+            {{block:init_state}}
+            previous = 0
+            qk_tickets = H.alloc_ticket_array(2, engine="hmx")
+            H.wait_dma(transfers.k[0])
+            H.work_run(prepare_k, workers, b.k_raw[0], b.k[0], H.min(BC, seq))
+            {{block:submit_first_qk}}
+            for block in H.serial(0, H.ceildiv(seq, BC)):
+                slot, kv_rows = block % 2, H.min(BC, seq - block * BC)
+                H.wait_dma(transfers.v[slot])
+                if H.present(mask):
+                    H.wait_dma(transfers.mask[slot])
+                H.work_run(prepare_v, workers, b.v_raw[slot], b.v[slot], kv_rows)
+                if block > 0:
+                    {{block:submit_pv}}
+                if block + 1 < H.ceildiv(seq, BC):
+                    next_slot = 1 - slot
+                    next_rows = H.min(BC, seq - (block + 1) * BC)
+                    H.wait_dma(transfers.k[next_slot])
+                    H.work_run(prepare_k, workers, b.k_raw[next_slot], b.k[next_slot], next_rows)
+                    {{block:submit_next_qk}}
+                H.wait_hmx(qk_tickets[slot])
+                H.work_run(softmax_worker, workers, b.scores[slot], b.probabilities[slot], b.maxima, b.sums,
+                           b.diagonal[slot], H.optional_region(mask, b.mask[transfers.mask_slot[slot]]), b.scratch, rows, kv_rows)
+                if block > 0:
+                    H.wait_hmx(pending_pv)
+                    previous = 1 - previous
+                prefetch_next(transfers, block + 2, H.ceildiv(seq, BC))
+            final_slot = (H.ceildiv(seq, BC) - 1) % 2
+            final_rows = seq - (H.ceildiv(seq, BC) - 1) * BC
+            {{block:submit_final_pv}}
+            H.wait_hmx(done)
+            previous = 1 - previous
+            {{block:normalize}}
+            H.wait_hmx(done)
+            # Normalize writes row-tile zip2 storage; store unpacks it directly.
+            # The column-tile accumulator is dead after normalize.
+            H.work_run(store_output, workers, b.output_row[:rows, :],
+                       output[kv_head * 4:kv_head * 4 + 4, q_start:q_start + rows // 4, :], rows // 4)
+    H.drain()

@@ -1,0 +1,41 @@
+{
+  "name": "opencl.gemm_prefill",
+  "language": "opencl-c",
+  "skeleton": "opencl/gemm_prefill.cl.tmpl",
+  "bindings": {
+    "resources": "opencl/gemm_prefill/resources.cl",
+    "initialize": "opencl/gemm_prefill/initialize.cl",
+    "prepare_inputs": "opencl/gemm_prefill/prepare_inputs.cl",
+    "multiply_accumulate": "opencl/gemm_prefill/multiply_accumulate.cl",
+    "output": "opencl/gemm_prefill/output.cl"
+  },
+  "source": "gpu/mnn-ops/matmul_local_buf.cl",
+  "source_sha256": "59e1bbbcc8d1de3e4219ec50f92567e78419e8e289c3c02fc788ecf47aa925a9",
+  "source_lines": {
+    "resources": [
+      37,
+      46
+    ],
+    "initialize": [
+      48,
+      56
+    ],
+    "prepare_inputs": [
+      62,
+      94
+    ],
+    "multiply_accumulate": [
+      95,
+      151
+    ],
+    "output": [
+      156,
+      166
+    ]
+  },
+  "mnn_commit": "7e3c6fb5225d3ccf22807ee641332669df34650d",
+  "evidence": "gpu/mnn-ops/report.json",
+  "license": "support/opencl/mnn-ops/LICENSE.txt",
+  "precision": "FP16 FLOAT storage; FP32 COMPUTE_FLOAT; local GEMM half4 dot then float accumulation",
+  "companion_recipe": null
+}

@@ -1,0 +1,15 @@
+{
+ "note": "Round-2 DIAGNOSTICS (dev-fa-realinput-20261210, none is a deliverable). SH*: diagnostic DSL copy dsl/fa_prefill_shallow (mma_mode='shallow' on the P x V products), unmodified compiler. SD*: same generated C as the named base config; the self column is the hand-written kernel with its own deep-HMX option (.deep=true) through the runner's historical-baseline hook. S200: unmodified DSL, partial last q block of 8 rows.",
+ "other_entries": {"gemm_prefill": "G7", "gemm_decode": "GD6", "fa_decode": "FD1", "gdn_prefill": "GDN2", "gdn_decode": "GDND0"},
+ "configs": [
+  {"id": "SH300",     "S": 300, "BR": 192, "BC": 320, "self": null,       "dsl": "../dsl/fa_prefill_shallow/kernel.py"},
+  {"id": "SH320",     "S": 320, "BR": 192, "BC": 320, "self": [192, 320], "dsl": "../dsl/fa_prefill_shallow/kernel.py"},
+  {"id": "SH960",     "S": 960, "BR": 192, "BC": 320, "self": [192, 320], "dsl": "../dsl/fa_prefill_shallow/kernel.py"},
+  {"id": "SH512b512", "S": 512, "BR": 256, "BC": 512, "self": [256, 512], "dsl": "../dsl/fa_prefill_shallow/kernel.py"},
+  {"id": "SD320",     "S": 320, "BR": 192, "BC": 320, "self": [192, 320], "gen_from": "S320",     "self_deep": true},
+  {"id": "SD960",     "S": 960, "BR": 192, "BC": 320, "self": [192, 320], "gen_from": "S960",     "self_deep": true},
+  {"id": "SD256b256", "S": 256, "BR": 256, "BC": 256, "self": [256, 256], "gen_from": "S256b256", "self_deep": true},
+  {"id": "SD512b512", "S": 512, "BR": 256, "BC": 512, "self": [256, 512], "gen_from": "S512b512", "self_deep": true},
+  {"id": "S200",      "S": 200, "BR": 192, "BC": 320, "self": null}
+ ]
+}

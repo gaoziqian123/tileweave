@@ -1,0 +1,8 @@
+staging = H.alloc_vtcm((workers, 1, 2, K), "float16")
+A = H.alloc_vtcm((BR, K), "float16")
+raw = H.alloc_vtcm((raw_slots, BC, K), "float16")
+B = H.alloc_vtcm((2, BC, K), "float16")
+C = H.alloc_vtcm((2, BR, BC), "float16")
+H.annotate_layout({staging: ROW, A: A32, raw: ROW, B: B32, C: C32})
+ready = H.alloc_ticket_array(2, engine="dma")
+done = H.alloc_ticket_array(2, engine="hmx")

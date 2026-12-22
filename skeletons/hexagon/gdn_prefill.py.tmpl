@@ -1,0 +1,37 @@
+"""上层 DSL 语法草案：GDN prefill，FP32有序状态递推。尚未接通编译。"""
+from __future__ import annotations
+
+from tilelang.hexagon import language as H
+
+ROW = H.layout.row_major()
+
+
+{{block:dot_pair}}
+
+
+@H.worker
+def gdn_worker(tid, nworkers, Q, K, V, gates, betas, S0, S1, output, scratch, tokens, k_heads, v_heads):
+    S, qf, kf, vf = scratch.state[tid], scratch.q[tid], scratch.k[tid], scratch.v[tid]
+    W, O, A, P = scratch.w[tid], scratch.o[tid], scratch.a[tid], scratch.p[tid]
+    for hv in H.serial(tid, v_heads, nworkers):
+        hk = hv % k_heads
+        H.copy(dst=S, src=S0[hv])  # 原版为DDR状态/scratch访问，不自动改成DMA或HMX。
+        for t0 in H.serial(0, tokens, 32):
+            for i in H.serial(32):
+                {{block:prepare_inputs}}
+            {{block:prepare_gates}}
+            {{block:build_interactions}}
+            {{block:project_state}}
+            {{block:build_delta}}
+            {{block:forward_substitution}}
+            {{block:compute_store_output}}
+            {{block:update_state}}
+        H.copy(dst=S1[hv], src=S)
+
+
+@H.prim_func
+def gdn_prefill(Q: H.Tensor, K: H.Tensor, V: H.Tensor, gates: H.Tensor, betas: H.Tensor,
+                S0: H.Tensor, S1: H.Tensor, output: H.Tensor, tokens, k_heads=16, v_heads=32, workers=6):
+    H.annotate_layout({Q: ROW, K: ROW, V: ROW, gates: ROW, betas: ROW, S0: ROW, S1: ROW, output: ROW})
+    {{block:allocate_buffers}}
+    H.work_run(gdn_worker, H.min(workers, v_heads), Q, K, V, gates, betas, S0, S1, output, scratch, tokens, k_heads, v_heads)

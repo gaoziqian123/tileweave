@@ -1,0 +1,10 @@
+{
+ "address": "map/a/tile.f16>row.f32@ddr/none/no",
+ "source": "gemm_prefill.store_y (runs/gemm-fill-1/round2/store_y.py)",
+ "price": {
+  "hexagon-v81": {
+   "unpack_row_ddr": "vector:store_ddr",
+   "unpack_kib_ddr": "vector:unpack_kib_to_ddr"
+  }
+ }
+}

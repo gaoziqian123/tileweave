@@ -1,0 +1,143 @@
+{
+  "name": "hexagon.fa_prefill",
+  "slots": {
+    "alloc_fa_buffers": {
+      "block": "hexagon/fa_prefill/alloc_fa_buffers.py",
+      "source_lines": [
+        19,
+        41
+      ],
+      "scope": "module"
+    },
+    "dma_cache": {
+      "block": "hexagon/fa_prefill/dma_cache.py",
+      "source_lines": [
+        44,
+        50
+      ],
+      "scope": "module"
+    },
+    "prefetch_kv": {
+      "block": "hexagon/fa_prefill/prefetch_kv.py",
+      "source_lines": [
+        53,
+        64
+      ],
+      "scope": "module"
+    },
+    "prefetch_next": {
+      "block": "hexagon/fa_prefill/prefetch_next.py",
+      "source_lines": [
+        67,
+        105
+      ],
+      "scope": "module"
+    },
+    "build_inverse_diagonal": {
+      "block": "hexagon/fa_prefill/build_inverse_diagonal.py",
+      "source_lines": [
+        108,
+        115
+      ],
+      "scope": "module"
+    },
+    "softmax_update": {
+      "block": "hexagon/fa_prefill/softmax_update.py",
+      "source_lines": [
+        118,
+        173
+      ],
+      "scope": "module"
+    },
+    "prepare_q": {
+      "block": "hexagon/fa_prefill/prepare_q.py",
+      "source_lines": [
+        176,
+        181
+      ],
+      "scope": "module"
+    },
+    "prepare_k": {
+      "block": "hexagon/fa_prefill/prepare_k.py",
+      "source_lines": [
+        184,
+        187
+      ],
+      "scope": "module"
+    },
+    "prepare_v": {
+      "block": "hexagon/fa_prefill/prepare_v.py",
+      "source_lines": [
+        190,
+        194
+      ],
+      "scope": "module"
+    },
+    "store_output": {
+      "block": "hexagon/fa_prefill/store_output.py",
+      "source_lines": [
+        197,
+        205
+      ],
+      "scope": "module"
+    },
+    "prepare_scale": {
+      "block": "hexagon/fa_prefill/prepare_scale.py",
+      "source_lines": [
+        213,
+        215
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "init_state": {
+      "block": "hexagon/fa_prefill/init_state.py",
+      "source_lines": [
+        236,
+        241
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "submit_first_qk": {
+      "block": "hexagon/fa_prefill/submit_first_qk.py",
+      "source_lines": [
+        246,
+        250
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "submit_pv": {
+      "block": "hexagon/fa_prefill/submit_pv.py",
+      "source_lines": [
+        258,
+        265
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "submit_next_qk": {
+      "block": "hexagon/fa_prefill/submit_next_qk.py",
+      "source_lines": [
+        271,
+        275
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "submit_final_pv": {
+      "block": "hexagon/fa_prefill/submit_final_pv.py",
+      "source_lines": [
+        285,
+        292
+      ],
+      "scope": "enclosing DSL scope"
+    },
+    "normalize": {
+      "block": "hexagon/fa_prefill/normalize.py",
+      "source_lines": [
+        295,
+        302
+      ],
+      "scope": "enclosing DSL scope"
+    }
+  },
+  "contract": "Blocks share the original DSL variable, layout, dtype and numeric contracts. Replace only compatible fragments.",
+  "fixed_structure": "Original control flow, worker dispatch, asynchronous dependencies and slot lifetimes remain in the skeleton unless contained in a complete block."
+}

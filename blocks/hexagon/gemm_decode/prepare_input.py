@@ -1,0 +1,7 @@
+padded_k = H.align_up(K, 64)
+input_cache = H.alloc_vtcm((padded_k,), "float16")
+weight_cache = H.alloc_vtcm((workers, 16, padded_k), "float16")
+H.annotate_layout({input_cache: ROW, weight_cache: ROW})
+H.fill(input_cache, 0)
+ready = H.dma_submit(input_cache[:K], X)
+H.wait_dma(ready)

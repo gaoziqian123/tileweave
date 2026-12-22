@@ -1,0 +1,18 @@
+{
+  "name": "hexagon.gdn_prefill",
+  "skeleton": "hexagon/gdn_prefill.py.tmpl",
+  "bindings": {
+    "dot_pair": "hexagon/gdn_prefill/dot_pair.py",
+    "prepare_inputs": "hexagon/gdn_prefill/prepare_inputs.py",
+    "prepare_gates": "hexagon/gdn_prefill/prepare_gates.py",
+    "build_interactions": "hexagon/gdn_prefill/build_interactions.py",
+    "project_state": "hexagon/gdn_prefill/project_state.py",
+    "build_delta": "hexagon/gdn_prefill/build_delta.py",
+    "forward_substitution": "hexagon/gdn_prefill/forward_substitution.py",
+    "compute_store_output": "hexagon/gdn_prefill/compute_store_output.py",
+    "update_state": "hexagon/gdn_prefill/update_state.py",
+    "allocate_buffers": "hexagon/gdn_prefill/allocate_buffers.py"
+  },
+  "source": "tilelang/examples/hexagon/gdn_prefill/kernel.py",
+  "source_sha256": "96686980e4b17a4fcd29066c069854c290d06729a6df58cb716b5ac35d6685f8"
+}
