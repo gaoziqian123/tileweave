@@ -1,6 +1,6 @@
-"""Cost model and the code of a plan of KDA prefill for the lag solver (tw_llm/steps/lag.py, with stride); the serial program, its blocks,
-buffers and equations: examples/kda_prefill.py.  Runs through serial_front.load() in the namespace of the tables of the serial program
-(ORDER, ENGINE, READS, WRITES, BUFFERS).
+"""Cost model and the code of a plan of KDA prefill for the lag solver (tw_llm/steps/lag.py, with stride); the serial program and
+the formulas of its blocks: examples/kda_prefill.py.  Runs through serial_front.load() in the namespace of the tables of the serial program
+(ORDER, ENGINE, READS, WRITES).
 kernel() (dev-ssd-kda-20261222) writes the outer schedule of a plan of the code form (PLANS) into the block text of the batch-2 derived kernel;
 the core plan (tail split) keeps the core outer of that text unchanged.
 Core (tilelang/examples/hexagon/kda_prefill/kernel.py:500-580, frozen): 6 resident heads (P = 1), per chunk 4 work_runs and 3 HMX batches each waited
@@ -8,6 +8,11 @@ right away (stride 4: A | H1 after | B | H2 after | C | H3 after | D), and the t
 """
 import math
 
+# on-chip buffers: "slot" (one per item in flight) or "head" (carried per head to the next chunk); the kinds follow from the serial program
+# (serial_front.buffer_kinds checks them), the order is the order of the record
+BUFFERS = {w: "slot" for w in ("v", "g", "beta", "qg_t", "bkg_t", "kd_ct", "lq_t", "lk_t", "rk_ct", "aqk_t", "t_t", "akk10_t", "x_t", "negt11_t",
+                               "p_t", "ointer_t", "r_ct", "vnew_t", "vnew_ct", "vnewt_t", "ointra_t", "ds_t")}
+BUFFERS.update(s="head", scol="head")
 SLOT = [w for w, x in BUFFERS.items() if x == "slot"]          # the slot buffers of one item, in declaration order
 WORKERS = 6
 # bytes per head (the batch-2 derived kernel record, dev-derive-allops2-20261221/kda_prefill/kernel/kernel.py): slot buffers, head buffers, worker temps
@@ -27,7 +32,7 @@ ONCHIP = lambda s, p: WORKERS * (SLOT_BYTES * p["slots"] + HEAD_BYTES * p["group
 # scripts/fit_kda.py of dev-sched-allops-c-20261221).  B, C, D relative to A and the A split fractions: the phase profile of the generated kernel
 # (dev-kda-compiler-b2-20261202 profile-gen-vs-self.json, W6-kimi and W1 sub-phases).  H1..H3: the same profile per head (submission dominated:
 # 6 / 1 / 2 hmx_submit per head on the main thread; calib-H coordinator:hmx_submit 0.384 µs).  step: work_run fork / join (Mamba2 profile).
-# dev-ssd-kda-20261222 refit (scripts/fit_kda_v79.py, kda/fit-v79.json): A, fixed and split_extra fitted to 30 v79 times (session sk-k1:
+# dev-ssd-kda-20261222 refit (scripts/fit_kda_nubia.py, kda/fit-nubia.json): A, fixed and split_extra fitted to 30 v79 times (session sk-k1:
 # core plan, code form groups 1 stride 4, code form groups 2 stride 2; mean |error| 0.77 %, max 2.7 %).  The v81 phone fit (A 94.938, fixed 79.653,
 # no split_extra) priced the core's tail split as an ideal spread of A; on the phone the split tail is no faster than an unsplit one (sk-k1: core
 # split vs groups 1 no split within 0.5 % on the 7 H32 shapes), so a split tail item pays split_extra on top of the ideal spread.

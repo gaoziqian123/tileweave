@@ -23,7 +23,7 @@ TL = Path(os.environ.get("TILELANG_ROOT", P / "tilelang"))
 L = Path(os.environ.get("HEXAGON_TREE", P / "hexagon")) / "library/self"
 RESULTS = Path(os.environ.get("TW_RESULTS", P / "hexagon-build/results"))
 S = RESULTS / "dev-hw-calib-20261215/h3-measure/scripts"
-T = Path(os.environ.get("HEXAGON_TOOLS_BIN") or f"{os.environ.get('HEXAGON_ENV', '')}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin")
+T = Path(os.environ.get("HEXAGON_TOOLS_BIN") or f"{os.environ.get('HEXAGON_ENV', str(Path.home() / 'hexagon-env'))}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin")
 CPU = "-mcpu=v81 -mv81 -mhvx=v81 -mhvx-length=128B"
 FLAGS = (f"{CPU} -mhmx -fvectorize -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O3 -fno-lto -fno-strict-aliasing "
          f"-ffp-contract=off -DSELF_HMX_SLOTS=32 -I{L} -I{L}/include -w").split()

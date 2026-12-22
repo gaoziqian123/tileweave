@@ -17,7 +17,7 @@ import os
 from check import CALIB, ENV, FLAGS, HERE, HX, L, NOQFP, P, RESULTS, SCATTER, T, TIME, check, generate, source, up
 
 THREADS, MIB = 6, 1 << 20
-HEXENV = Path(os.environ.get("HEXAGON_ENV", ""))
+HEXENV = Path(os.environ.get("HEXAGON_ENV", str(Path.home() / "hexagon-env")))
 SDK, NDK = HEXENV / "hexagon/6.7.0.0", HEXENV / "android/ndk/25.2.9519653"
 SOLVER = RESULTS / "dev-solver-calib-20261215"
 # programs of the calibration that keep the matrix engine busy during the clock check; they are measured as well and show whether the phone is as fast as it was then

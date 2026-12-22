@@ -1,12 +1,15 @@
-"""Small operators of Qwen3.5-0.8B (float32 rows in and out, as the ggml graph): the equations of their row blocks, one call = rows of one
-tensor.  Their serial program is the same for all of them and is not written per operator: the row-stream form of
-tw_llm/steps/rowstream.py (for every chunk of rows: fetch the rows, run the block, store the rows; shared rows such as weights once).
+"""Equations of blocks that no program of examples/ calls; tw_gen/problems.py reads them with the examples.
 
-sigmoid(t) = 1 / (1 + exp(min(-t, 80))): the bound keeps exp finite; for t < -80 the value is below 2e-35 either way.
+1. small operators of Qwen3.5-0.8B (float32 rows in and out, as the ggml graph), one call = rows of one tensor.  Their serial program is the
+   same for all of them: the row-stream form of tw_llm/steps/rowstream.py (for every chunk of rows: fetch the rows, run the block, store
+   the rows; shared rows such as weights once).  sigmoid(t) = 1 / (1 + exp(min(-t, 80))): the bound keeps exp finite; for t < -80 the
+   value is below 2e-35 either way;
+2. norm_out: the output of FA prefill in one block (inverse sums, normalisation, float32 rows), priced alone by tw_llm/single;
+3. tr_rr16: the transpose of a float16 row buffer into rows.
 """
 from __future__ import annotations
 
-from lang import Row, block, cols, const, f32, rows  # noqa: F401
+from lang import Row, Tile, Vec, block, cols, const, f16, f32, rows, scalar  # noqa: F401
 
 i = rows()
 eps = const(1e-6)
@@ -111,3 +114,24 @@ def qw_gdec64(a: Row[f32], dt: Row[f32, 1], an: Row[f32, 0]):
     u  = 1 + x
     sp = where(v > 20, v, where(u - 1 > 0, log(u) * x / (u - 1), x))
     g  = sp * an                >> Row[f32]
+
+
+# FA prefill: y = acc / sums, float32 rows of the output from row first_row on
+first_row = scalar()
+i = rows()
+j = cols("cols", multiple=32)
+
+
+@block(names=dict(a="acc", s="sums", y="output"))
+def norm_out(a: Tile[f16], s: Vec[f32]):
+    y = a / s >> Row[f32, first_row + i]
+
+
+# a float16 row buffer -> its transpose, as rows
+i = rows("C", multiple=32)
+j = cols("R", multiple=32)
+
+
+@block(names=dict(x="src", y="dst"))
+def tr_rr16(x: Row[f16].T):
+    y = x                       >> Row[f16]

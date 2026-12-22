@@ -4,7 +4,7 @@
 set -u
 C=$(cd "$(dirname "$0")" && pwd); P=$(cd "$C/../../.." && pwd); IN=$(cd "$1" && pwd) || exit 2; mkdir "$2" || exit 2; O=$(cd "$2" && pwd); only=${3:-}
 TL=${TILELANG_ROOT:-$P/tilelang}; PY="${PYTHON:-$TL/.venv/bin/python} -B"; S=${TW_RESULTS:-$P/hexagon-build/results}/dev-hw-calib-20261215/h3-measure/scripts
-T=${HEXAGON_TOOLS_BIN:-${HEXAGON_ENV:?}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin}; L=${HEXAGON_TREE:-$P/hexagon}/library/self
+T=${HEXAGON_TOOLS_BIN:-${HEXAGON_ENV:-$HOME/hexagon-env}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin}; L=${HEXAGON_TREE:-$P/hexagon}/library/self
 F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -mhvx-length=128B -fvectorize -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O3 -fno-lto -fno-strict-aliasing -ffp-contract=off -DSELF_HMX_SLOTS=32 -I$L -I$L/include -w"
 W='{ static struct { void *f; unsigned long long c; } w[64]; unsigned q = 0; while (w[q].f \&\& w[q].f != (void *)f) ++q; w[q].f = (void *)f; unsigned long long t0 = hexagon_sim_read_pcycles(); f(n, i, a); w[q].c += hexagon_sim_read_pcycles() - t0; printf("C %lx %llu\\n", (unsigned long)(uintptr_t)f, w[q].c); tick(); }'
 # the queues of the FA replay, with a main() for the three tensors of GEMM

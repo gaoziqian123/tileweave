@@ -4,7 +4,7 @@
 set -u
 C=$(cd "$(dirname "$0")" && pwd); P=$(cd "$C/../../.." && pwd); IN=$(cd "$1" && pwd) || exit 2; mkdir "$2" || exit 2; O=$(cd "$2" && pwd); only=${3:-}
 TL=${TILELANG_ROOT:-$P/tilelang}; PY="${PYTHON:-$TL/.venv/bin/python} -B"; R=${TW_RESULTS:-$P/hexagon-build/results}; S=$R/dev-hw-calib-20261215/h3-measure/scripts; GEN=$R/dev-fa-v3-20261210/scripts/gen1.py
-T=${HEXAGON_TOOLS_BIN:-${HEXAGON_ENV:?}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin}; L=${HEXAGON_TREE:-$P/hexagon}/library/self
+T=${HEXAGON_TOOLS_BIN:-${HEXAGON_ENV:-$HOME/hexagon-env}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin}; L=${HEXAGON_TREE:-$P/hexagon}/library/self
 $PY "$C/assemble.py" "$IN" "$O/kernel.py" ${only:+--only $only} || exit 1
 # flags of the phone package (the simulator has little VTCM, so scatters are done in software)
 F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -mhvx-length=128B -fvectorize -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O3 -fno-lto -fno-strict-aliasing -ffp-contract=off -mllvm -disable-handle-qfp -DSELF_HMX_SLOTS=32 -include $S/sw_scatter.h -I$L -I$L/include -w"

@@ -1,4 +1,4 @@
-#!${PROJECT_ROOT}/tilelang/.venv/bin/python -B
+#!/usr/bin/env python3
 """dry-run stand-in for cal_run and the clock sampler: same arguments, same output formats, times from planted prices ($MOCK/truth.json).
 truth.json: prices {implementation: {group, cell | row, kib | scan}}, noise (relative), low_clock, wrong [ids with another result hash], crash (name of a process that stops half way)"""
 import json, os, random, sys

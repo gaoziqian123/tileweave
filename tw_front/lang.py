@@ -28,6 +28,12 @@ Functions: where(a > b, x, y), max(a, b), exp2, exp, log, half (round to float16
   pad defaults: inputs none; outputs rows "any" for tile / diag / vec (HMX reads whole 32-row tiles), none for row (the rows behind may be other data).
 @block(name=kernel function name, names={python name: buffer parameter}, order=python names first in the signature, temp=(parameter, rows per thread),
        le=[(a, b)]: premise of the caller, input a <= input b at every place (2026-12-21; problem key "order", read by graph.le_facts for R8))
+Blocks that are not derived (data movement, matrix-engine products, code of the calling thread, hand-written vector phases) are formulas
+as well: @transfer / @matrix / @main / @vector on a function whose parameters are the arguments of its call in the serial program and whose
+body assigns every name the call writes.  The body is read, never run and never derived (the block keeps its existing implementation):
+  X[a:b, rows]        a slice of a tensor; a loop variable of the serial program stands for its piece      X[...] = y   a store
+  a @ b, a.T          matrix product, transpose          x >> Tile[f16]   a change of format, as in @block
+  f(x)                a @block of the file (its equations run on x), or plain math (exp, sqrt, tril, inv, diag, cumsum, sigmoid, ...)
 Generated, by rule:
   tensors     required inputs, outputs (body order), states (old, new; parameter order), optional inputs
   signature   tid, nworkers, buffers (order= first, then tensor order), temp, index scalars, run-time lengths, compile-time lengths, layouts, facts
@@ -42,7 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tw_gen"))
 from problem_types import T  # noqa: E402
 
-__all__ = ["block", "translate", "rows", "cols", "fact", "scalar", "const", "absent", "BlockError",
+__all__ = ["block", "vector", "matrix", "transfer", "main", "Formula", "translate", "rows", "cols", "fact", "scalar", "const", "absent", "BlockError",
            "Tile", "Row", "Vec", "Diag", "State", "f16", "f32"]
 
 KNOWN = {"log2e": 1.4426950408889634}
@@ -114,6 +120,28 @@ def block(fn=None, *, name=None, names=None, order=None, temp=None, le=None):
     if fn is not None:
         return Block(fn, name, names, order, temp, le)
     return lambda f: Block(f, name, names, order, temp, le)
+
+
+class Formula:
+    """a block of the serial program that is not derived, written as formulas (see the module docstring); engine: vector | matrix | transfer | main"""
+    def __init__(s, fn, engine):
+        s.fn, s.engine, s.name = fn, engine, fn.__name__
+        s.file, s.first = inspect.getsourcefile(fn), fn.__code__.co_firstlineno
+        f = ast.parse(textwrap.dedent(inspect.getsource(fn))).body[0]
+        for st in f.body:
+            ok = isinstance(st, ast.Assign) and all(isinstance(t, (ast.Name, ast.Subscript)) or isinstance(t, ast.Tuple) and all(
+                isinstance(x, (ast.Name, ast.Subscript)) for x in t.elts) for t in st.targets)
+            if not ok:
+                raise BlockError(f"{s.file}:{s.first + st.lineno - 1}: block {s.name}: a formula block has assignments only, not `{ast.unparse(st)}`")
+
+    def __call__(s, *a, **kw):
+        raise BlockError(f"block {s.name} is a formula; it is read, not run")
+
+
+def vector(fn): return Formula(fn, "vector")
+def matrix(fn): return Formula(fn, "matrix")
+def transfer(fn): return Formula(fn, "transfer")
+def main(fn): return Formula(fn, "main")
 
 
 # ---------------------------------------------------------------- translation

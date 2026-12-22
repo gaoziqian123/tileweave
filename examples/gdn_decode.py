@@ -1,26 +1,18 @@
-"""GDN decode (one token per step, a 128 x 128 float32 state per value head): the whole operator in one file.
-
-1. the serial program: one item = one value head (worker w takes the heads w, w + 6, ...): fetch its state, run the tokens, store the state.
-   The ring solver (tw_llm/steps/ring.py) pipelines the item loop (items): the fetch of head z + L while head z is computed, D slots; the
-   state is updated in place, so the stored buffer is the fetched slot;
-2. one line per block that is not a vector block with equations;
-3. the equations of the vector blocks (tw_front @block), one value head and one token per call.
-
-The cost model (prices, shapes, the code of a plan): tw_llm/steps/schedules/gdn_decode.py.
-"""
+# GDN decode: one token per step, a 128 x 128 float32 state S per value head; per token u = beta (v - a S^T k), S = a S + k u^T,
+# o = a S^T q + (q . k) u with the decay a = exp(g).
 from __future__ import annotations
 
-from lang import Row, Vec, block, cols, f16, f32, rows  # noqa: F401
-from serial_lang import each, items, kernel, transfer, vector  # noqa: F401
+from lang import Row, Vec, block, cols, f16, f32, rows, transfer, vector  # noqa: F401
+from serial_lang import each, items, kernel  # noqa: F401
 
 
-# ---------------------------------------------------------------- 1. the serial program
+# ---------------------------------------------------------------- the serial program
 @kernel
 def gdn_decode(q, k, v, g, beta, S0, S1, o):
     for hv in items(HV):
         S = fetch_state(S0)
         for t in each(T):
-            qr, kr, vr, a, b = load_token(q, k, v, g, beta)      # three small float16 -> float32 copies and the scalar gate
+            qr, kr, vr, a, b = load_token(q, k, v, g, beta)
             qk = gdd_dot(qr, kr)
             sk, oq = gdd_proj(S, kr, qr)
             ub, o = gdd_out(vr, sk, oq, a, b, qk)
@@ -28,14 +20,19 @@ def gdn_decode(q, k, v, g, beta, S0, S1, o):
         S1 = store_state(S)
 
 
-# ---------------------------------------------------------------- 2. blocks
-fetch_state = transfer()
-load_token  = vector()
-store_state = transfer()
+# ---------------------------------------------------------------- the blocks
+@transfer
+def fetch_state(S0):
+    S = S0[hv]
 
 
-# ---------------------------------------------------------------- 3. equations
-# q.k (one row of 128)
+@vector
+def load_token(q, k, v, g, beta):
+    qr, kr, vr = wide(q[hv % HK, t]), wide(k[hv % HK, t]), wide(v[hv, t])
+    a, b = exp(g[hv, t]), beta[hv, t]
+
+
+# q . k (one row of 128)
 i = rows("1", multiple=1)
 j = cols(128)
 
@@ -55,12 +52,6 @@ def gdd_proj(S: Row[f32], k: Vec[f32], q: Vec[f32]):
     oq = sum_i(q * S)           >> Row[f32, None]
 
 
-# the state update
-@block(names=dict(u="ub", y="S"))
-def gdd_update(S: Row[f32], a: Vec[f32, 0], k: Vec[f32], u: Row[f32, None]):
-    y = S * a + k * u           >> Row[f32]
-
-
 # the output of the token
 i = rows("1", multiple=1)
 
@@ -69,3 +60,17 @@ i = rows("1", multiple=1)
 def gdd_out(v: Row[f32, None], sk: Row[f32, None], oq: Row[f32, None], a: Vec[f32, 0], b: Vec[f32, 0], qk: Vec[f32, 0]):
     u = b * (v - a * sk)        >> Row[f32, None]
     o = a * oq + qk * u         >> Row[f16, None]
+
+
+# the state update
+i = rows("128", multiple=128)
+
+
+@block(names=dict(u="ub", y="S"))
+def gdd_update(S: Row[f32], a: Vec[f32, 0], k: Vec[f32], u: Row[f32, None]):
+    y = S * a + k * u           >> Row[f32]
+
+
+@transfer
+def store_state(S):
+    S1[hv] = S

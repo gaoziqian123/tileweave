@@ -1,30 +1,20 @@
-"""GDN prefill (gated delta net, chunks of 64 tokens): the whole operator in one file.
-
-1. the serial program: one value head h, its chunks in order, every block runs to completion before the next one starts;
-2. one line per block: the engine it runs on and the call the generator writes for one instance;
-3. one line per on-chip buffer;
-4. the equations of the vector blocks whose code is derived (tw_front @block).
-
-Heads are independent; one worker owns one head of a group of six.  The matrix blocks run for all heads of a group, one after the other.
-The solver (tw_llm/steps/solve.py) puts the chunk blocks into stages of a step loop and checks every read / write of this program against the
-schedule; tw_llm/steps/generate.py writes the kernel.  Prices, shapes and the kernel signature: tw_llm/steps/schedules/gdn_prefill.py.
-Variant d3 (`examples/gdn_prefill.py:d3`): the same program, the vector blocks call the derived code of the equations below (block code in
-tw_llm/steps/blocks/gdn_d3) and use one more per-worker temporary, hx.
-"""
+# GDN prefill (gated delta rule) in chunks of 64 tokens, per value head: delta = (I + L)^-1 beta (v - k S) with the decays of the chunk,
+# o = (q S + the masked, decayed q k^T delta) / sqrt(128), S = lam_63 S + (decayed k)^T delta.  The state S of a head is carried from
+# chunk to chunk (prev).
 from __future__ import annotations
 
-from lang import Diag, Row, State, Tile, Vec, absent, block, cols, const, f16, f32, fact, rows, scalar  # noqa: F401
-from serial_lang import buffer, chunks, heads, kernel, matrix, prev, transfer, vector  # noqa: F401
+from lang import Row, Tile, Vec, block, cols, const, f16, f32, matrix, rows, transfer, vector  # noqa: F401
+from serial_lang import chunks, heads, kernel, prev  # noqa: F401
 
 
-# ---------------------------------------------------------------- 1. the serial program
+# ---------------------------------------------------------------- the serial program
 @kernel
 def gdn_prefill(Q, K, V, gates, betas, S0, S1, output):
     for h in heads(32):
-        qr, kr = fetch_state(S0)                       # the state S0[h], staged in the chunk "-1" slot of the q / k row buffers
+        qr, kr = fetch_state(S0)
         sr, state = p_state_pack(qr, kr)
         for c in chunks(tokens, 64):
-            graw, braw = fetch_gb(gates, betas)        # one copy for all heads of a group
+            graw, braw = fetch_gb(gates, betas)
             qr, kr, vr = fetch_qkv(Q, K, V)
             gv, beta, scan, gamma, lam, lamh, k, kp, kc, ktw = p1a(graw, braw, kr)
             kk = hmx_kk(k, ktw)
@@ -41,74 +31,111 @@ def gdn_prefill(Q, K, V, gates, betas, S0, S1, output):
         S1 = store_state(sr)
 
 
-# ---------------------------------------------------------------- 2. blocks
-# call: the text the generator writes for one instance.  {n}: heads of the group;  {lp}, {bf}: slot of the instance's chunk;  {has_next}: the
-# chunk is not the last;  {start}: first token of the chunk;  {hb}: first head of the group;  {head}: the worker's head.
-# work: tile counts of a matrix block (its price).  Block code: tw_llm/steps/blocks/gdn/<name>.py (kernel_m6 phases, p3 derived).
-fetch_state  = transfer(call="fetch_state(tid, b, S0, g, {head})")
-p_state_pack = vector(call="p_state_pack(tid, b, g)")
-fetch_gb     = transfer(call="fetch_gb(b, gates, betas, g, {bf}, {hb}, {n}, {start})")
-fetch_qkv    = transfer(call="fetch_qkv(tid, b, Q, K, V, g, {bf}, {hb}, {start})")
-p1a          = vector(call="p1a(tid, b, g, {lp}, {bf})")
-hmx_kk       = matrix(call="hmx_kk(b, g, {n})", work=dict(tile_mul=16, tile_out=4))
-p1b          = vector(call="p1b(tid, b, g, {bf})")
-hmx_h1       = matrix(call="hmx_h1(b, g, {n})", work=dict(tile_mul=56, tile_out=14))
-p2           = vector(call="p2(tid, b, g)")
-p3           = vector(call="p3(tid, b, g, {bf})")
-hmx_h2       = matrix(call="hmx_h2(b, g, {n})", work=dict(tile_mul=58, tile_out=24))
-p4           = vector(call="p4(tid, b, g)")
-p5           = vector(call="p5(tid, b, g)")
-store_out    = transfer(call="H.dma_submit(dst=output[{start}:{start} + 64, {head}, :], src=b.out[g, tid])", source="kernel_m6.py:548 (inline in job_hvx)")
-# its second loop (k k^T of the next chunk) runs 0 times here: hmx_kk is a block of its own
-hmx_h3       = matrix(call="hmx_h3(b, g, {n}, {lp}, 0)", work=dict(tile_mul=32, tile_out=16), unused=["k", "ktw", "kk"])
-p6           = vector(call="p6(tid, b, g, {lp}, {has_next}, 0)")
-store_state  = transfer(call="H.dma_submit(dst=S1[{head}], src=b.sr[g, tid])", source="kernel_m6.py:563 (inline in job_hvx)")
+# ---------------------------------------------------------------- the blocks (one head, one chunk of 64 rows)
+@transfer
+def fetch_state(S0):
+    qr, kr = S0[h, 0:64], S0[h, 64:128]            # staged in the slot of chunk -1 of the q / k rows
 
 
-# ---------------------------------------------------------------- 3. on-chip buffers
-# buffer(shape, dtype, layout): G = groups of a plan, GROUP = heads per group.  slot="chunk": slot c % 2 of chunk c (the chunk "-1" of the
-# blocks before the loop is slot 1);  shared: one copy for the whole group (written by worker 0);  temp: per worker, inside one block only.
-qr      = buffer("(G, 2, GROUP, 64, 128)", "float32", "ROW", slot="chunk")
-kr      = buffer("(G, 2, GROUP, 64, 128)", "float32", "ROW", slot="chunk")
-vr      = buffer("(G, 2, GROUP, 64, 128)", "float32", "ROW", slot="chunk")
-sr      = buffer("(G, GROUP, 128, 128)", "float32", "ROW")
-out     = buffer("(G, GROUP, 64, 128)", "float32", "ROW")
-graw    = buffer("(G, 2, 64, GROUP)", "float32", "ROW", slot="chunk", shared=True)
-braw    = buffer("(G, 2, 64, GROUP)", "float32", "ROW", slot="chunk", shared=True)
-gv      = buffer("(G, GROUP, 64)", "float32", "ROW")
-beta    = buffer("(G, GROUP, 64)", "float32", "ROW")
-scan    = buffer("(G, GROUP, 64)", "float32", "ROW")
-gamma   = buffer("(G, GROUP, 64)", "float16", "ROW")
-lam     = buffer("(2, G, GROUP, 64)", "float32", "ROW", slot="chunk")
-lamh    = buffer("(G, GROUP, 64)", "float16", "ROW")
-decay_a = buffer("(G, GROUP, 64, 64)", "float16", "ROW")
-q       = buffer("(G, GROUP, 64, 128)", "float16", "R128")
-qp      = buffer("(G, GROUP, 64, 128)", "float16", "R128")
-k       = buffer("(G, GROUP, 64, 128)", "float16", "R128")
-kp      = buffer("(G, GROUP, 64, 128)", "float16", "R128")
-ktw     = buffer("(G, GROUP, 128, 64)", "float16", "W64")
-kc      = buffer("(G, 2, GROUP, 64, 128)", "float16", "B64", slot="chunk")
-state   = buffer("(G, GROUP, 128, 128)", "float16", "B128")
-kk      = buffer("(G, GROUP, 64, 64)", "float16", "R64")
-qk      = buffer("(G, GROUP, 64, 64)", "float16", "R64")
-vi      = buffer("(G, GROUP, 64, 128)", "float16", "R128")
-oi      = buffer("(G, GROUP, 64, 128)", "float16", "R128")
-inv     = buffer("(G, GROUP, 64, 64)", "float16", "R64")
-a       = buffer("(G, GROUP, 64, 64)", "float16", "R64")
-vp      = buffer("(G, GROUP, 64, 128)", "float16", "B64")
-delta   = buffer("(G, GROUP, 64, 128)", "float16", "B64")
-dt      = buffer("(G, GROUP, 128, 64)", "float16", "DT")
-oa      = buffer("(G, GROUP, 64, 128)", "float16", "R128")
-su      = buffer("(G, GROUP, 128, 128)", "float16", "S128")
-l10     = buffer("(G, GROUP, 32, 32)", "float16", "ONE")
-neg     = buffer("(G, GROUP, 32, 32)", "float16", "ONE")
-prod    = buffer("(G, GROUP, 32, 32)", "float16", "ONE")
-kh      = buffer("(GROUP, 64, 128)", "float16", "ROW", temp=True)        # inside p1a only
-scales  = buffer("(1024,)", "float16", "ROW", temp=True)                 # matrix-engine scale vector, filled once
-hx      = buffer("(GROUP, 64, 128)", "float16", "ROW", temp=True, variant="d3")    # float16 rows between a derived map and a derived transpose
+@vector
+def p_state_pack(qr, kr):
+    sr, s16 = gdn_sp(concat(qr, kr))
+    state = tr_rt16(s16)
 
 
-# ---------------------------------------------------------------- 4. equations of the vector blocks (one head, one chunk of 64 rows)
+@transfer
+def fetch_gb(gates, betas):
+    graw, braw = gates[c, h], betas[c, h]          # one copy for all heads of the group
+
+
+@transfer
+def fetch_qkv(Q, K, V):
+    qr, kr, vr = Q[c, h % 16], K[c, h % 16], V[c, h]
+
+
+@vector
+def p1a(graw, braw, kr):
+    gv, beta = graw, braw
+    scan = cumsum(gv)
+    gamma = half(scan)
+    lam = exp(min(max(scan, -20), 0))
+    lamh = half(lam)
+    k, kp, k16, kc = gdn_pk(kr, lamh)              # k, lam k as tiles, k as float16 rows and as column tiles
+    ktw = tr_rt16(k16)                             # k^T
+
+
+@matrix
+def hmx_kk(k, ktw):
+    kk = k @ ktw
+
+
+@vector
+def p1b(gamma, lamh, qr):
+    q, qp = gdn_pq(qr, lamh)
+    decay_a = gdn_dc(gamma, gamma)
+
+
+@matrix
+def hmx_h1(kp, state, q, ktw, qp):
+    vi = kp @ state
+    qk = q @ ktw
+    oi[:, 0:32] = qp @ state[:, 0:32]
+
+
+@vector
+def p2(kk, decay_a, beta):
+    L = tril(beta * kk * decay_a, -1)
+    inv = inverse(eye(64) + L)                     # the two diagonal 32 x 32 blocks here, the block below them in hmx_h2
+    l10 = L[32:64, 0:32]
+    neg = -inv[32:64, 32:64]
+
+
+@vector
+def p3(vr, vi, beta, qk, decay_a):
+    vp = gdn_gate(vr, vi, beta)
+    a = gdn_decay(qk, decay_a)
+
+
+@matrix
+def hmx_h2(l10, inv, neg, vp, a, qp, state, oi):
+    prod = l10 @ inv[0:32, 0:32]
+    inv[32:64, 0:32] = neg @ prod
+    delta = inv @ vp
+    oa = a @ delta
+    oi[:, 32:128] = qp @ state[:, 32:128]
+
+
+@vector
+def p4(decay_a, delta):
+    dt = tr_rt16(gdn_d4(delta, decay_a[63]))
+
+
+@vector
+def p5(oi, oa):
+    out = gdn_o5(oi, oa)
+
+
+@transfer
+def store_out(out):
+    output[c, h] = out
+
+
+@matrix
+def hmx_h3(dt, kc):
+    su = dt @ kc
+
+
+@vector
+def p6(lam, su, sr):
+    sr, s16 = gdn_s6(sr, lam, su)
+    state = tr_rt16(s16)                           # the state tiles of the next chunk
+
+
+@transfer
+def store_state(sr):
+    S1[h] = sr
+
+
 # p3: v' = beta (v - k S) and the decayed q k^T
 i = rows()
 j = cols(128)
@@ -127,7 +154,7 @@ def gdn_decay(x: Tile[f16], d: Row[f16]):
     y = x * d >> Tile[f16]
 
 
-# p5: o = (o_inter + o_intra) / sqrt(128), the two float16 tiles added in float32, float32 rows of the output stage
+# p5: o = (o_inter + o_intra) / sqrt(128), the two float16 tiles added in float32
 i = rows("64", multiple=64)
 j = cols(128)
 s = const(0.08838834764831845)
@@ -166,8 +193,8 @@ def gdn_pq(x: Row[f32], l: Vec[f16]):
     tp = x * l                  >> Tile[f16].pad(rows=None)
 
 
-# p1b: the decay matrix of the chunk, rows t, columns s: 2^clamp((gamma_t - gamma_s) log2 e, -20 log2 e, 0) below the diagonal, 1 on it, 0
-# above; log2 e and -20 log2 e as the kernel holds them in float16
+# p1b: the decay matrix, rows t, columns s: 2^clamp((gamma_t - gamma_s) log2 e, -20 log2 e, 0) below the diagonal, 1 on it, 0 above;
+# log2 e and -20 log2 e as the kernel holds them in float16
 j = cols(64)
 l2e = const(1.4423828125)
 lo = const(-28.859375)
@@ -179,7 +206,7 @@ def gdn_dc(gi: Vec[f16], gj: Row[f16, None]):
     d = where(i + 1 > j, where(i > j, e, 1), 0) >> Row[f16]
 
 
-# p6: S = S lam_63 + U (U = the matrix-engine tile k^T dt) in place, and its float16 rows for the transpose into the next state tiles
+# p6: S = S lam_63 + U in place, and its float16 rows
 i = rows("32", multiple=32)
 j = cols(128)
 
@@ -190,14 +217,14 @@ def gdn_s6(S: Row[f32], d: Vec[f32, 63], e: Tile[f16]):
     h = y                       >> Row[f16]
 
 
-# p_state_pack: the float32 rows of S0 copied into the state rows and rounded to float16 rows for the transpose into the state tiles
+# p_state_pack: the float32 rows of S0 copied into the state rows and rounded to float16 rows
 @block(names=dict(x="raw", y="sr"))
 def gdn_sp(x: Row[f32]):
     y = x                       >> Row[f32]
     h = x                       >> Row[f16]
 
 
-# transposes: a float16 row buffer -> its transpose, as tiles (the state / dt tiles) or as rows
+# a float16 row buffer -> its transpose as tiles (k^T, the state and dt tiles)
 i = rows("C", multiple=32)
 j = cols("R", multiple=32)
 
@@ -205,8 +232,3 @@ j = cols("R", multiple=32)
 @block(names=dict(x="src", y="dst"))
 def tr_rt16(x: Row[f16].T):
     y = x                       >> Tile[f16].pad(rows=None)
-
-
-@block(names=dict(x="src", y="dst"))
-def tr_rr16(x: Row[f16].T):
-    y = x                       >> Row[f16]

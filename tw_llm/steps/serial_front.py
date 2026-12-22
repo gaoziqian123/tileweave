@@ -1,23 +1,23 @@
 """Reads a serial program of examples/<case>.py and gives the solvers the tables they work on.
 
-An example file holds the whole operator: the serial program (a function decorated with @kernel: loops and block calls in serial order),
-one line per block (`name = vector(...)` / `matrix(...)` / `transfer(...)`, keyword arguments = data for the generator), one line per on-chip
-buffer (`name = buffer(...)`) and the equations of the vector blocks (tw_front @block).  The file is parsed (ast), not run.  A call
-`a, b = blk(x, prev(y))` reads x and the value of y from the chunk before, and writes a and b.  A function with @block equations is a
-vector block as well; it needs no line of its own.  (The FA / GEMM prefill examples use the docstring form of tw_llm/common.py parse instead.)
+An example file holds the serial program (a function decorated with @kernel: loops and block calls in serial order) and the formulas of its
+blocks: @block (equations of a vector block, tw_front/lang.py) or @vector / @matrix / @transfer / @main (formulas of a block that keeps its
+implementation).  The decorator gives the engine of a block.  The file is parsed (ast), not run.  A call `a, b = blk(x, prev(y))` reads x
+and the value of y from the chunk before, and writes a and b.  (The FA / GEMM prefill examples are read by tw_llm/common.py parse.)
 
-The cost model of a case (prices, shapes, plan enumeration, code templates) is in schedules/<case>.py next to this file; it is run in the
+The tool-side data of a case are in schedules/<case>.py next to this file: the cost model (prices, shapes, plan enumeration, code templates),
+the on-chip buffers of a step / lag program (BUFFERS) and the generator data of the blocks (BLOCK_CALLS, step programs).  It is run in the
 namespace that already holds the tables below, so it can use them.
 
     load("examples/gdn_prefill.py:d3", "step")   ->  a module with the tables of the step solver (program.py), variant d3
 
 Tables by solver:
-  step    ENTRY, TENSORS (from the signature of the serial program), HEADS (heads(n)), CHUNK, CHUNKS (chunks(length, size)), BUFFERS
-          (buffer(shape, dtype, layout, **options); variant= keeps a buffer only in that variant), BLOCKS (name, engine, place, reads, writes,
-          then the keyword arguments of the declaration; place = pre / chunk / post: before, inside or after the chunk loop; reads keep every
-          argument, a prev() argument as "<name>@prev")
-  lag     ORDER, ENGINE, READS, WRITES of the blocks inside the chunk loop (the item chain; reads: on-chip buffers only), BUFFERS
-          (buffer("slot" | "head" | "window")), SOURCES (source= of the item blocks, if given)
+  step    ENTRY, TENSORS (from the signature of the serial program), HEADS (heads(n)), CHUNK, CHUNKS (chunks(length, size)), BLOCKS (name,
+          engine, place, reads, writes, then the generator data of BLOCK_CALLS[name]; place = pre / chunk / post: before, inside or after
+          the chunk loop; reads keep every argument, a prev() argument as "<name>@prev")
+  lag     ORDER, ENGINE, READS, WRITES of the blocks inside the chunk loop (the item chain; reads: on-chip buffers only).  The kind of an
+          on-chip buffer follows from the program: "head" when read through prev(), "window" when written before the chunk loop, else
+          "slot"; BUFFERS of schedules/<case>.py must agree
   ring    STORES = ("sync",) when no transfer block inside the item loop (items(...)) writes a tensor of the kernel; STORE_FROM_FETCH = True
           when such a store reads a buffer that a transfer block of the same item wrote
   tokens  none (the program is parsed and checked only)
@@ -27,44 +27,67 @@ import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DECL = ("vector", "matrix", "transfer")
+ENGINES = ("vector", "matrix", "transfer", "main")
 
 
 class SerialError(Exception):
     pass
 
 
-def _lit(n):
-    """a literal, or dict(key=literal, ...)"""
-    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "dict" and not n.args:
-        return {k.arg: _lit(k.value) for k in n.keywords}
-    return ast.literal_eval(n)
+def _deco(d):
+    return d.id if isinstance(d, ast.Name) else d.func.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Name) else None
+
+
+def definitions(tree):
+    """{name: (engine, function node, "formula" | "equations")} of the blocks defined at module level"""
+    defs = {}
+    for n in tree.body:
+        if isinstance(n, ast.FunctionDef):
+            ds = [_deco(d) for d in n.decorator_list]
+            if "block" in ds:
+                defs[n.name] = ("vector", n, "equations")
+            elif ds and ds[0] in ENGINES:
+                defs[n.name] = (ds[0], n, "formula")
+    return defs
+
+
+def assigned(fn):
+    """the names a formula block assigns (a store X[...] = y assigns X)"""
+    out = set()
+    for st in fn.body:
+        for t in st.targets if isinstance(st, ast.Assign) else []:
+            for x in t.elts if isinstance(t, ast.Tuple) else [t]:
+                while isinstance(x, ast.Subscript):
+                    x = x.value
+                if isinstance(x, ast.Name):
+                    out.add(x.id)
+    return out
+
+
+def check_call(where, name, defs, args, outs):
+    """a formula block: its parameters are the arguments of the call, its body assigns every name the call writes"""
+    if name not in defs:
+        raise SerialError(f"{where}: {name} is not defined (@block equations, or @vector / @matrix / @transfer / @main formulas)")
+    eng, fn, form = defs[name]
+    if form == "formula":
+        params = [a.arg for a in fn.args.args]
+        if params != list(args):
+            raise SerialError(f"{where}: {name} is called with ({', '.join(args)}), its formulas take ({', '.join(params)})")
+        miss = [w for w in outs if w not in assigned(fn)]
+        if miss:
+            raise SerialError(f"{where}: the formulas of {name} do not assign {miss}")
+    return eng
 
 
 def parse(path):
     path = Path(path)
     tree = ast.parse(path.read_text())
-    buffers, decls, kernel, equations = [], {}, None, set()
-    for n in tree.body:
-        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call) \
-                and isinstance(n.value.func, ast.Name):
-            f, name = n.value.func.id, n.targets[0].id
-            if f == "buffer":
-                buffers.append((name, [_lit(a) for a in n.value.args], {k.arg: _lit(k.value) for k in n.value.keywords}))
-            elif f in DECL:
-                if n.value.args:
-                    raise SerialError(f"{path}:{n.lineno}: {name} = {f}(...) takes keyword arguments only")
-                decls[name] = (f, {k.arg: _lit(k.value) for k in n.value.keywords})
-        elif isinstance(n, ast.FunctionDef) and any(isinstance(d, ast.Name) and d.id == "block" or isinstance(d, ast.Call) and getattr(d.func, "id", "") == "block"
-                                                    for d in n.decorator_list):
-            equations.add(n.name)                         # the equations of a vector block (tw_front @block) declare it as well
-        elif isinstance(n, ast.FunctionDef) and any(isinstance(d, ast.Name) and d.id == "kernel" for d in n.decorator_list):
-            if kernel is not None:
-                raise SerialError(f"{path}: two @kernel functions")
-            kernel = n
-    if kernel is None:
-        raise SerialError(f"{path}: no @kernel function (the serial program)")
-    calls, order = [], []
+    defs = definitions(tree)
+    kernel = [n for n in tree.body if isinstance(n, ast.FunctionDef) and any(isinstance(d, ast.Name) and d.id == "kernel" for d in n.decorator_list)]
+    if len(kernel) != 1:
+        raise SerialError(f"{path}: one @kernel function (the serial program), not {len(kernel)}")
+    kernel = kernel[0]
+    calls, order, decls = [], [], {}
 
     def walk(body, loops):
         for s in body:
@@ -76,8 +99,6 @@ def parse(path):
                 order.append(("loop", loop))
                 walk(s.body, loops + [loop])
                 order.append(("end", loop))
-            elif isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str):
-                continue
             elif isinstance(s, (ast.Assign, ast.Expr)) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Name):
                 c = s.value
                 if isinstance(s, ast.Assign):
@@ -93,10 +114,7 @@ def parse(path):
                         args.append((a.args[0].id, True))
                     else:
                         raise SerialError(f"{where}: arguments of a block call are names or prev(name), not `{ast.unparse(a)}`")
-                if c.func.id not in decls and c.func.id in equations:
-                    decls[c.func.id] = ("vector", {})
-                if c.func.id not in decls:
-                    raise SerialError(f"{where}: {c.func.id} is not declared (name = vector(...) / matrix(...) / transfer(...), or @block equations)")
+                decls[c.func.id] = (check_call(where, c.func.id, defs, [a for a, _ in args], outs), {})
                 call = dict(block=c.func.id, args=args, outs=outs, loops=list(loops), line=s.lineno, pos=len(order))
                 calls.append(call)
                 order.append(("call", call))
@@ -104,9 +122,10 @@ def parse(path):
                 raise SerialError(f"{where}: the serial program has loops and block calls only, not `{ast.unparse(s)}`")
     walk(kernel.body, [])
     called = [c["block"] for c in calls]
-    if sorted(set(called)) != sorted(decls) or len(set(called)) != len(called):
-        raise SerialError(f"{path}: every declared block is called exactly once (declared {sorted(decls)}, called {called})")
-    return dict(path=path, name=kernel.name, params=[a.arg for a in kernel.args.args], buffers=buffers, decls=decls, calls=calls, order=order)
+    formulas = sorted(n for n, (_, _, form) in defs.items() if form == "formula")
+    if len(set(called)) != len(called) or set(formulas) - set(called):
+        raise SerialError(f"{path}: every block is called once and every formula block is called (called {called}, formulas {formulas})")
+    return dict(path=path, name=kernel.name, params=[a.arg for a in kernel.args.args], decls=decls, calls=calls, order=order)
 
 
 def _in(c, kind):
@@ -119,14 +138,6 @@ def step_tables(p, variant=None):
     t = dict(ENTRY=p["name"], TENSORS=list(p["params"]), CHUNK=int(ch["args"][1]), CHUNKS=f"{ch['args'][0]} // {ch['args'][1]}")
     if hd:
         t["HEADS"] = hd["args"][0]
-    buf = {}
-    for name, a, kw in p["buffers"]:
-        kw = dict(kw)
-        v = kw.pop("variant", None)
-        if v is not None and v != variant:
-            continue
-        buf[name] = dict(shape=a[0], dtype=a[1], layout=a[2], **kw)
-    t["BUFFERS"] = buf
     start = next(x[1]["id"] for x in p["order"] if x[0] == "loop" and x[1] is ch)
     blocks = []
     for c in p["calls"]:
@@ -137,16 +148,25 @@ def step_tables(p, variant=None):
     return t
 
 
+def buffer_kinds(p):
+    """on-chip buffers of a lag program (written by a block, used inside the chunk loop): "head" (read through prev(): carried per head),
+    "window" (written before the chunk loop), and "slot" (written inside it)"""
+    prev = {a for c in p["calls"] for a, pr in c["args"] if pr}
+    used = {x for c in p["calls"] if _in(c, "chunks") for x in [a for a, _ in c["args"]] + c["outs"]}
+    kinds = {}
+    for c in p["calls"]:
+        for w in c["outs"]:
+            if w not in p["params"] and w in used:
+                kinds.setdefault(w, "head" if w in prev else "slot" if _in(c, "chunks") else "window")
+    return kinds
+
+
 def lag_tables(p):
-    kinds = {name: a[0] for name, a, kw in p["buffers"]}
+    kinds = buffer_kinds(p)
     item = [c for c in p["calls"] if _in(c, "chunks")]
-    t = dict(ORDER=[c["block"] for c in item], ENGINE={c["block"]: p["decls"][c["block"]][0] for c in item},
-             READS={c["block"]: [a + "@prev" * pr for a, pr in c["args"] if a in kinds] for c in item},
-             WRITES={c["block"]: [w for w in c["outs"] if w in kinds] for c in item}, BUFFERS=kinds)
-    src = {c["block"]: p["decls"][c["block"]][1]["source"] for c in item if "source" in p["decls"][c["block"]][1]}
-    if src:
-        t["SOURCES"] = src
-    return t
+    return dict(ORDER=[c["block"] for c in item], ENGINE={c["block"]: p["decls"][c["block"]][0] for c in item},
+                READS={c["block"]: [a + "@prev" * pr for a, pr in c["args"] if a in kinds] for c in item},
+                WRITES={c["block"]: [w for w in c["outs"] if w in kinds] for c in item})
 
 
 def ring_tables(p):
@@ -185,6 +205,14 @@ def load(spec, kind):
     exec(compile(sch.read_text(), str(sch), "exec"), vars(m))
     if variant:
         vars(m).update(m.VARIANTS[variant])
+    if kind == "step":                             # generator data of the blocks (schedules/<case>.py) after the tables of the program
+        data = vars(m).pop("BLOCK_CALLS")
+        if sorted(data) != sorted(b["name"] for b in m.BLOCKS):
+            raise SerialError(f"{sch}: BLOCK_CALLS has {sorted(data)}, the program calls {sorted(b['name'] for b in m.BLOCKS)}")
+        for b in m.BLOCKS:
+            b.update(data[b["name"]])
+    if kind == "lag" and dict(m.BUFFERS) != buffer_kinds(p):
+        raise SerialError(f"{sch}: BUFFERS {dict(m.BUFFERS)} differ from the buffers of the program {buffer_kinds(p)}")
     if kind == "ring":
         miss = set(m.ITEM_PARAMS) - set(m.PARAMS)
         if miss:

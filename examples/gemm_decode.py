@@ -1,33 +1,31 @@
-"""GEMM decode (y = W x, one token): the whole operator in one file.
-
-1. the serial program: every worker owns a band of about N / 6 weight rows (an even count) and walks it in groups of `rows` rows; the item
-   loop (items) is what the ring solver (tw_llm/steps/ring.py) pipelines: fetch of group g + L while group g is computed, D slots;
-2. one line per block that is not a vector block with equations;
-3. the equations of the vector block (tw_front @block).
-
-The cost model (prices, shapes, item sizes, the code of a plan): tw_llm/steps/schedules/gemm_decode.py.
-"""
+# GEMM decode: y = W x for one token; every worker owns a band of about N / 6 weight rows and walks it in groups of `rows` rows.
 from __future__ import annotations
 
-from lang import Row, Vec, block, cols, f16, f32, rows  # noqa: F401
-from serial_lang import items, kernel, transfer  # noqa: F401
+from lang import Row, Vec, block, cols, f16, f32, rows, transfer  # noqa: F401
+from serial_lang import items, kernel  # noqa: F401
 
 
-# ---------------------------------------------------------------- 1. the serial program
+# ---------------------------------------------------------------- the serial program
 @kernel
 def gemm_decode(X, W, Y):
-    x = fetch_x(X)                         # once, before the loop
-    for g in items(band, "rows"):          # a group of `rows` weight rows of the worker's band
+    x = fetch_x(X)
+    for g in items(band, "rows"):
         w = fetch_w(W)
-        Y = gd_dot(w, x)                   # written by the worker, no DMA store
+        Y = gd_dot(w, x)
 
 
-# ---------------------------------------------------------------- 2. blocks
-fetch_x = transfer()
-fetch_w = transfer()
+# ---------------------------------------------------------------- the blocks
+@transfer
+def fetch_x(X):
+    x = X
 
 
-# ---------------------------------------------------------------- 3. equations: one dot product per weight row of a group
+@transfer
+def fetch_w(W):
+    w = W[g]                                       # the rows of group g
+
+
+# one dot product per weight row; written to Y by the worker
 i = rows()
 j = cols("K", pad_to="padded_k", multiple=64)
 

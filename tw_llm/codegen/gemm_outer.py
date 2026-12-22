@@ -7,7 +7,7 @@ from pathlib import Path
 from assemble import HAND, check
 
 NAMES = ["layout_x", "store_y"]
-ITEMS = ["fetch_w", "layout_x", "multiply", "store_y"]          # item numbers in seq / lags, the order of STEPS in examples/gemm_prefill_packed.py
+ITEMS = ["fetch_w", "layout_x", "multiply", "store_y"]          # item numbers in seq / lags, the order of STEPS in steps/schedules/gemm_prefill_packed.py
 HEAD = '''"""GEMM prefill with a pre-packed weight: FP16 X[M, K], Wp[N, K] (B32) -> FP32 Y[M, N].  Written by gemm_outer.py; plan: {plan}"""
 from __future__ import annotations
 

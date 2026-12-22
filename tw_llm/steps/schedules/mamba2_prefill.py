@@ -1,6 +1,6 @@
 """Cost model and the code of a plan of Mamba2 SSD prefill (v2 algorithm, chunk 64) for the lag solver (tw_llm/steps/lag.py); the serial
-program, its blocks, buffers and equations: examples/mamba2_prefill.py.  Runs through serial_front.load() in the namespace of the tables of the
-serial program (ORDER, ENGINE, READS, WRITES, BUFFERS, SOURCES).
+program and the formulas of its blocks: examples/mamba2_prefill.py.  Runs through serial_front.load() in the namespace of the tables of the
+serial program (ORDER, ENGINE, READS, WRITES).
 Block code: the batch-2 derived kernel (dev-derive-allops2-20261221/mamba2/kernel/kernel.py: v2 + derived blocks, sources there);
 kernel() below rewrites only the outer schedule of that text (job_pipe, the step loop, the slot / per-head buffer sizes) from a plan.
 """
@@ -9,7 +9,14 @@ import math
 import re
 from pathlib import Path
 
-SOURCES["window"] = "job_prep / job_cb / job_unpack (v2 + derived row_tile16, row_half, tr_kn, m_prep, tr_rr32, gp_stage)"                # the window blocks
+# on-chip buffers: "slot" (one per item in flight), "head" (carried per head to the next chunk), "window" (written once per window); the kinds
+# follow from the serial program (serial_front.buffer_kinds checks them), the order is the order of the record
+BUFFERS = dict(mt="slot", xct="slot", xwct="slot", sct="slot", ydt="slot", yot="slot", dst="slot", state="head", cb32="window", cumT="window",
+               dtsT="window", ct="window", btt="window")
+# where the code of the blocks comes from
+SOURCES = {"A": "phase_a (v2 kernel.py:262-307 + derived m_x, row_tile16, tr_rr32; m_rec hand)", "H": "job_h (v2 kernel.py:395-401, hmx_product)",
+           "B": "phase_b (v2 kernel.py:310-366 + derived m_y, m_s, tr_rr32)",
+           "window": "job_prep / job_cb / job_unpack (v2 + derived row_tile16, row_half, tr_kn, m_prep, tr_rr32, gp_stage)"}
 WORKERS = 6
 CAPACITY = 8 * 1024 * 1024 - 256 * 1024          # record bytes, the v2 planner budget (mamba2_prefill_v2/test_kernel.py VTCM_BYTES - VTCM_RESERVE)
 WORKSPACE_EXTRA = 61410                          # compiler workspace = record + this (all 22 batch-2 artifacts)

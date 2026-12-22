@@ -2,7 +2,7 @@
 # test_large.sh <new output dir>     the plans of the solver for the real shapes: generate, HexTile -> C, C -> object.  Nothing is run, neither simulator nor phone.
 set -u
 H=$(cd "$(dirname "$0")" && pwd); W=$H/..; TL=$(cd "${TILELANG_ROOT:-$W/../../tilelang}" && pwd); L=${HEXAGON_TREE:-$TL/../hexagon}/library/self; mkdir "$1" || exit 2; O=$(cd "$1" && pwd); PY="${PYTHON:-$TL/.venv/bin/python} -B"
-T=${HEXAGON_TOOLS_BIN:-${HEXAGON_ENV:?}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin}
+T=${HEXAGON_TOOLS_BIN:-${HEXAGON_ENV:-$HOME/hexagon-env}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin}
 F="-mcpu=v81 -mv81 -mhvx=v81 -mhmx -mhvx-length=128B -fvectorize -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O3 -fno-lto -fno-strict-aliasing -ffp-contract=off -DSELF_HMX_SLOTS=32 -DSELF_HVX_INLINE_PRIMITIVES -I$L -I$L/include -w"
 one(){ local d=$O/$1; mkdir "$d"
   { $PY "$H/generate.py" "$W/$2" "$W/$3" "$W/$4" "$5" "$W/$6" "$d/kernel.py" &&

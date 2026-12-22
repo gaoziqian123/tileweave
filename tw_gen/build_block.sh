@@ -3,10 +3,14 @@
 # Recipe of dev-v79-port-20261216/scripts/build.sh, step calib; runner = own copy with run-time lengths; library sources = those of the whole-kernel packages (read only, used in place).
 set -u
 CAL=$(cd ${1:?cal dir} && pwd); mkdir -p ${2:?out dir}; O=$(cd $2 && pwd)
-# required environment: BLOCK_RUNNER (CMake project of the block runner), HEXAGON_TREE (Hexagon library sources), HEXAGON_ENV (SDK + NDK root), PYTHON (with TileLang), RPCMEM_LIB, REFERENCE_SKELS (known-good DSP libraries whose imports are allowed)
-RUN=${BLOCK_RUNNER:?}; TREE=${HEXAGON_TREE:?}
-E=${HEXAGON_ENV:?}; SDK=$E/hexagon/6.7.0.0; TOOLS=$SDK/tools/HEXAGON_Tools/21.0.04; NDK=$E/android/ndk/25.2.9519653; BIN=$TOOLS/Tools/bin
-mkdir -p $O/pyshim; printf '#!/bin/sh\nexec ${PYTHON:?} "$@"\n' > $O/pyshim/python3; chmod 755 $O/pyshim/python3
+# environment (defaults: the measurement kits under $TW_RESULTS, default <tileweave>/../hexagon-build/results): BLOCK_RUNNER (CMake project of the block runner),
+# HEXAGON_TREE (Hexagon library sources), HEXAGON_ENV (SDK + NDK root, default ~/hexagon-env), PYTHON (with TileLang), RPCMEM_LIB, REFERENCE_SKELS (known-good DSP libraries whose imports are allowed)
+P=$(cd "$(dirname "$0")/../.." && pwd); RES=${TW_RESULTS:-$P/hexagon-build/results}
+RUN=${BLOCK_RUNNER:-$RES/dev-block-gen-20261220/bench/runner}; TREE=${HEXAGON_TREE:-$RES/dev-switch-vs-full-20261220/device/build/src/hexagon}
+E=${HEXAGON_ENV:-$HOME/hexagon-env}; SDK=$E/hexagon/6.7.0.0; TOOLS=$SDK/tools/HEXAGON_Tools/21.0.04; NDK=$E/android/ndk/25.2.9519653; BIN=$TOOLS/Tools/bin
+RPCMEM_LIB=${RPCMEM_LIB:-$(ls $RES/dev-outer-phone-20261216/gemm/packages/tool/rpcmem-*.a 2>/dev/null)}
+REFERENCE_SKELS=${REFERENCE_SKELS:-$RES/dev-v79-port-20261216/calib/pkg/cal/libcal-skel.so $RES/dev-switch-vs-full-20261220/device/set/pkg/S0-A/libcompiler-run-v79.so}
+mkdir -p $O/pyshim; printf '#!/bin/sh\nexec %s "$@"\n' "${PYTHON:-${TILELANG_ROOT:-$P/tilelang}/.venv/bin/python}" > $O/pyshim/python3; chmod 755 $O/pyshim/python3
 export PATH=$O/pyshim:$E/android/cmake/4.1.2/bin:$PATH HEXAGON_SDK_ROOT=$SDK ANDROID_NDK_ROOT=$NDK PYTHONDONTWRITEBYTECODE=1
 rm -rf $O/b $O/pkg $O/obj
 nice cmake -B $O/b -S $RUN -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static -DPREBUILT_LIB_DIR=android_aarch64 \

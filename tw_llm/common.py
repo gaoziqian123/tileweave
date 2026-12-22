@@ -1,8 +1,11 @@
 """Shared by check / to_solver / compare: read the serial skeleton, the basic operations, formulas of the block records."""
 import ast
+import importlib.util
+import inspect
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -205,15 +208,36 @@ class Skeleton:
         return v
 
 
+def _serial_front():
+    """steps/serial_front.py: the definitions of the blocks of an example and the check of a call"""
+    if "serial_front" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("serial_front", HERE / "steps/serial_front.py")
+        sys.modules["serial_front"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["serial_front"])
+    return sys.modules["serial_front"]
+
+
+def _literals(path):
+    """module-level NAME = literal assignments of a file, in order (read with ast, not run)"""
+    tree = ast.parse(Path(path).read_text()) if Path(path).exists() else ast.Module(body=[])
+    return {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name) and not isinstance(n.value, ast.Call)}
+
+
 def parse(path):
-    tree = ast.parse(Path(path).read_text())
-    # module-level literals are notes; calls (axes and facts of the equations, tw_front) and decorated functions other than @kernel
-    # (the equations of the vector blocks, @block) belong to the in-block derivation and are skipped here
+    """The skeleton of examples/<case>.py: the serial program (@kernel) and its blocks (@block equations or @vector / @matrix / @transfer /
+    @main formulas; a block reads the arguments and writes the names of its call).  The notes for the solver come from
+    steps/schedules/<case>.py, the descriptions of the blocks (Block.prompt) from prompts/<case>.py."""
+    D = _serial_front()
+    path = Path(path)
+    tree = ast.parse(path.read_text())
+    # module-level literals of the example: SHAPE, DERIVED (calls: axes and facts of the equations, tw_front, are skipped)
     notes = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and not isinstance(n.value, ast.Call)}
+    notes.update(_literals(HERE / "steps/schedules" / path.name))
+    prompts = {k: inspect.cleandoc(v) for k, v in _literals(HERE / "prompts" / path.name).get("PROMPTS", {}).items()}
     is_kernel = lambda n: any(isinstance(d, ast.Name) and d.id == "kernel" for d in n.decorator_list)
     kernel, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and is_kernel(n)]
-    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and (n is kernel or not n.decorator_list)]
-    defs = {n.name: Block(n.name, [a.arg for a in n.args.args], [x.strip() for x in n.returns.value.split(",")], ast.get_docstring(n)) for n in fns if n is not kernel}
+    defs = D.definitions(tree)
     sk = Skeleton(notes.pop("SHAPE"), notes.pop("DERIVED"), [a.arg for a in kernel.args.args], [], (None, "1"), {}, set(), notes, kernel.name,
                   {a.arg: (m[1], [x.strip() for x in m[2].split(",")]) for a in kernel.args.args for m in [a.annotation and re.match(r"(\w+)\[(.*?)\]", a.annotation.value)] if m})
 
@@ -234,14 +258,18 @@ def parse(path):
             elif isinstance(s.value, ast.Constant) and s.value.value is None:
                 sk.states |= {t.id for t in s.targets}
             else:
-                b, out = defs[s.value.func.id], s.targets[0]
+                name, out = s.value.func.id, s.targets[0]
                 out = [x.id for x in out.elts] if isinstance(out, ast.Tuple) else [out.id]
-                assert b.name not in sk.blocks and [ast.unparse(a) for a in s.value.args] == b.params and out == b.writes, f"{where}: the call must use the names of the signature"
+                params = [ast.unparse(a) for a in s.value.args]
+                D.check_call(f"{path}:{s.lineno}", name, defs, params, out)
+                assert name not in sk.blocks, f"{where}: {name} is called twice"
+                b = Block(name, params, out, prompts.get(name))
                 b.place = "unit" if depth == 2 else "post" if len(sk.tiles) == 2 else "pre" if sk.heads[0] or not has_heads else "outer"
-                sk.blocks[b.name] = b
+                sk.blocks[name] = b
     has_heads = any(isinstance(n, ast.For) and n.iter.func.id == "each" for n in ast.walk(kernel))
     walk(kernel.body, 0)
-    assert len(sk.tiles) == 2 and set(sk.blocks) == set(defs), "two tiled loops, every block called once"
+    formulas = {n for n, (_, _, form) in defs.items() if form == "formula"}
+    assert len(sk.tiles) == 2 and formulas <= set(sk.blocks), "two tiled loops, every formula block called once"
     if sk.within:                                              # without a loop over heads: what the bounds depend on runs before the loop starts
         need = {sk.within[0]}
         for b in reversed(list(sk.blocks.values())):

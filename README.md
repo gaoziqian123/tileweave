@@ -21,14 +21,14 @@ path around the compiler.
 
 | Path | Contents |
 |---|---|
-| `examples/` | one input file per operator: the serial program, one line per block and per on-chip buffer, and the equations of the vector blocks (see "Writing an operator"); `fa_prefill_nomask.py` / `fa_prefill_range.py` are variants of FA prefill, `gdn_prefill.py:d3` a variant of GDN prefill, `qwen35_ops.py` holds the equations of small row operators |
+| `examples/` | one file per operator with two parts: the serial program and the formulas of its blocks (see "Writing an operator"); `fa_prefill_nomask.py` / `fa_prefill_range.py` are variants of FA prefill, `gdn_prefill.py:d3` a variant of GDN prefill |
 | `tw/` | first version of the block-level front end and passes (blocks written as HexTile code): input language, dependence analysis, instance offsets and waits, slot counts, emission of the kernel (`python -m tw.build`); its inputs in `tw/examples_v1/` and `tw/configs/`; pass tests and expected output in `tw/tests/` |
 | `tw_opt/` | joint solver over order, delays and slots on an event graph of the block instances (`joint.py`, `sim.c`), the kernel models it is applied to (`kernels.py`), and its tests |
 | `tw_cost/` | kernel cost descriptions and the cost pipeline used by `tw_opt` |
-| `tw_front/` | input front end: `lang.py` (a vector block as a Python function of equations, parsed, not executed), `serial_lang.py` (the names used by the serial programs), `test_front.py` |
+| `tw_front/` | input front end: `lang.py` (a block as a Python function of equations or formulas, parsed, not executed), `serial_lang.py` (the names used by the serial programs), `test_front.py` |
 | `tw_derive/` | in-block derivation: dependence graph of the equations, algebraic laws, layouts as bit maps, variant space, caller-level hoisting and fusion, screening before compile; `device_hexagon.py` holds the device facts |
-| `tw_gen/` | `problems.py` (the equations of `examples/*.py` as problem dicts, built on import), `gen.py` (renderer to HexTile), host checks against FP64 references (`check_host.py`, `check_ops.py`) with the input generators and oracles in `ref/`, block build for the device |
-| `tw_llm/` | outer schedule and the LLM path: `steps/` (step, lag, ring and token solvers, the kernel generator, `serial_front.py` that reads a serial program of `examples/`, the cost models in `steps/schedules/`, the block code of GDN prefill in `steps/blocks/`), `pipeline.py`, `to_solver.py` and `outer/` (block records -> block library -> solver -> kernel), `library/` (block library), `codegen/` and `single/` (filling and pricing single blocks), `reference/` and `runs/` (inputs of the pipeline and its tests) |
+| `tw_gen/` | `problems.py` (the equations of `examples/*.py` and of `extra_blocks.py` (blocks no example calls: small Qwen3.5 row operators, `norm_out`) as problem dicts, built on import), `gen.py` (renderer to HexTile), host checks against FP64 references (`check_host.py`, `check_ops.py`) with the input generators and oracles in `ref/`, block build for the device |
+| `tw_llm/` | outer schedule and the LLM path: `steps/` (step, lag, ring and token solvers, the kernel generator, `serial_front.py` that reads a serial program of `examples/`, in `steps/schedules/` the tool-side data of every example (cost model, buffers, generator data of the blocks, structure notes for the solver), the block code of GDN prefill in `steps/blocks/`), `pipeline.py`, `to_solver.py` and `outer/` (block records -> block library -> solver -> kernel), `prompts/` (block descriptions for the LLM path), `library/` (block library), `codegen/` and `single/` (filling and pricing single blocks), `reference/` and `runs/` (inputs of the pipeline and its tests) |
 | `tests/` | `test_examples.py`: the tables read from `examples/` against golden copies of the earlier data-table form (`tests/golden/`) |
 | `calib/` | hardware calibration used by the solvers: coefficients and contention (`calib-H.json`), the contention model (`predict.py`), the hardware description and fit helpers |
 | `data/` | recorded configurations and schedules of the generated kernels (`stage9/`) and cost-model data read by `tw_opt` (`t7/`) |
@@ -36,9 +36,10 @@ path around the compiler.
 
 ## Writing an operator
 
-An operator is one file in `examples/`.  GDN prefill (`examples/gdn_prefill.py`) as an example.  The serial program is a plain
-function: loops and block calls in order, as if every block ran to completion before the next one.  A call reads its arguments and writes
-the names it assigns; `prev(x)` is the value of `x` from the chunk before.
+An operator is one file in `examples/` with two parts.  GDN prefill (`examples/gdn_prefill.py`) as an example.
+
+1. The serial program: a plain function of loops and block calls in order, as if every block ran to completion before the next one.  A
+   call reads its arguments and writes the names it assigns; `prev(x)` is the value of `x` from the chunk before.
 
 ```python
 @kernel
@@ -56,16 +57,8 @@ def gdn_prefill(Q, K, V, gates, betas, S0, S1, output):
         S1 = store_state(sr)
 ```
 
-Each block and each on-chip buffer is one line below it: where the block runs and the call the generator writes for one instance, the
-shape, element type and layout of the buffer.
-
-```python
-p1a    = vector(call="p1a(tid, b, g, {lp}, {bf})")
-hmx_kk = matrix(call="hmx_kk(b, g, {n})", work=dict(tile_mul=16, tile_out=4))
-qr     = buffer("(G, 2, GROUP, 64, 128)", "float32", "ROW", slot="chunk")
-```
-
-The code inside a vector block is derived from its equations and data formats.  The gated value of phase p3, v' = beta (v - k S):
+2. The formulas of the blocks.  A vector block whose code is derived is a set of equations (`@block`, `tw_front/lang.py`); the code
+   is derived from them and the data formats.  The gated value of phase p3, v' = beta (v - k S):
 
 ```python
 i = rows()
@@ -77,10 +70,31 @@ def gdn_gate(v: Row[f32], u: Tile[f16], b: Vec[f32]):
     y = b * (v - u) >> Tile[f16]
 ```
 
-`tw_llm/steps/serial_front.py` reads the file (it is parsed, not run) and gives the solver its tables; the prices, shapes and the kernel
-signature are in `tw_llm/steps/schedules/gdn_prefill.py`.  `tw_gen/problems.py` collects the `@block` equations of all examples for the
-derivation.  FA prefill and the packed GEMM prefill use the docstring form read by `tw_llm/common.py` (a block = a function whose
-docstring describes it for the LLM path; its equations, where it has them, follow as `@block`).
+   Every other block (DMA transfers, matrix-engine products, code of the calling thread, hand-written vector phases) is written as
+   formulas too, `@transfer` / `@matrix` / `@main` / `@vector`: its parameters are the arguments of its call, its body assigns what the
+   call writes; it may call `@block` equations.  The decorator gives the engine.  These formulas are read, not derived; the block keeps
+   its existing code.
+
+```python
+@vector
+def p3(vr, vi, beta, qk, decay_a):
+    vp = gdn_gate(vr, vi, beta)
+    a = gdn_decay(qk, decay_a)
+
+
+@matrix
+def hmx_h2(l10, inv, neg, vp, a, qp, state, oi):
+    prod = l10 @ inv[0:32, 0:32]
+    inv[32:64, 0:32] = neg @ prod
+    delta = inv @ vp
+    ...
+```
+
+Nothing else is in the file.  What the tools need beyond the program is tool-side, per example: `tw_llm/steps/schedules/<case>.py`
+(cost model, prices, shapes, on-chip buffers and generator data of the blocks, the structure notes of the FA / GEMM prefill solver) and
+`tw_llm/prompts/<case>.py` (block descriptions for the LLM path; like `tw_llm/translate_prompt.md` they are kept in the original
+Chinese, the exact text the LLM was given in the experiments).  `tw_llm/steps/serial_front.py` and `tw_llm/common.py` read the file
+(parsed, not run); `tw_gen/problems.py` collects the `@block` equations of all examples for the derivation.
 
 Which solver reads which example:
 
@@ -92,9 +106,8 @@ Which solver reads which example:
 | `dsa_indexer.py` | `steps/tokens.py` |
 | `fa_prefill.py`, `fa_prefill_nomask.py`, `fa_prefill_range.py`, `gemm_prefill_packed.py` | `pipeline.py`, `to_solver.py`, `check.py`, `outer/` |
 | `gemm_prefill.py`, `gemm_pack_weight.py` | input only: they parse, no block records or cost model exist yet |
-| `qwen35_ops.py` | equations only (row-stream form of `steps/rowstream.py`) |
 
-All files: the equations of their vector blocks go to `tw_gen/problems.py`.
+All files: the equations of their `@block`s go to `tw_gen/problems.py`.
 
 ## Quick start
 
@@ -158,14 +171,14 @@ The variant names given to `--only` are keys of `out/space/sources.json`.
 |---|---|---|
 | `TILELANG_ROOT` | HexTile -> C: `tw_gen/check_host.py`, `check_ops.py`, `tw_llm/pipeline.py`, `outer/`, `single/`, `codegen/`, `steps/extract_gdn.py` | `../tilelang` next to this repository |
 | `TW_LIBRARY` | `tw_gen/check_host.py`: library entries compared with the derived variants | `tw_llm/library/entries` |
-| `HEXAGON_ENV` | Hexagon SDK and Android NDK root (`hexagon/6.7.0.0/...`, `android/ndk/...`): compile, simulator and device builds | none |
+| `HEXAGON_ENV` | Hexagon SDK and Android NDK root (`hexagon/6.7.0.0/...`, `android/ndk/...`): compile, simulator and device builds | `~/hexagon-env` |
 | `HEXAGON_TOOLS_BIN` | Hexagon tools `bin` directory, instead of the one under `HEXAGON_ENV` | from `HEXAGON_ENV` |
-| `HEXAGON_OBJDUMP` | `tw_gen/spill.py` | `hexagon-llvm-objdump` |
+| `HEXAGON_OBJDUMP` | `tw_gen/spill.py` | `hexagon-llvm-objdump` of the tools under `HEXAGON_ENV` |
 | `HEXAGON_TREE` | Hexagon runtime library sources (`library/self`) and probe tools: compile and device builds | `../hexagon` |
 | `TW_RESULTS` | measurement kits of the simulator and device runs (runner, replay programs, calibration packages) | `../hexagon-build/results` |
 | `TW_CALIB_KIT` | `calib/fit.py` when refitting `calib-H.json` from device measurements | `calib/` |
 
-`tw_gen/build_block.sh` lists its own required variables.
+`tw_gen/build_block.sh` lists its own variables (defaults: the kits under `TW_RESULTS`).
 
 ## Status
 

@@ -11,7 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-BIN = os.environ.get("HEXAGON_OBJDUMP", "hexagon-llvm-objdump")   # from HEXAGON_Tools/<version>/Tools/bin
+BIN = os.environ.get("HEXAGON_OBJDUMP") or f"{os.environ.get('HEXAGON_ENV', str(Path.home() / 'hexagon-env'))}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin/hexagon-llvm-objdump"
 MIX = r"= vmpy\(v\d+\.qf16,v\d+\.hf\)|= vmpy\(v\d+\.hf,v\d+\.qf16\)|= vmpy\(v\d+\.qf32,v\d+\.sf\)|= vmpy\(v\d+\.sf,v\d+\.qf32\)"
 DEF = re.compile(r"\bv(\d+)(?::(\d+))?(?:\.(\w+))? ?= ?(?!.*vmem\(.*\) ?= )")
 STORE = re.compile(r"vmemu?\(([^)]*)\)(?::nt)? = v(\d+)(?:\.new)?\b")

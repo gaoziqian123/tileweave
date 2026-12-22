@@ -1,7 +1,8 @@
 """Inputs of the generator: equations, formats, lengths, signatures, one problem dict per vector block; gen.py never looks at the name of a problem.
 
 P is built when this module is imported: every @block of examples/*.py (the equations of the operator's vector blocks, written with tw_front/lang.py)
-translated by lang.translate.  A block that several examples use (a transpose, a layout map) is written in each of them; the translations must agree.
+and of tw_gen/extra_blocks.py (blocks no example program calls) translated by lang.translate.  A block that several examples use (a transpose, a
+layout map) is written in each of them; the translations must agree.
 The key of a problem is the name of its @block function.  The format of a problem dict:
 
 eqs      one equation per line over the row axis i and the column axis j.  max_j / sum_j mark reductions; where(c, x, -inf): an excluded element.  y = x is a copy.
@@ -32,6 +33,7 @@ import lang  # noqa: E402
 
 LOG2E = 1.4426950408889634
 EXAMPLES = ROOT / "examples"
+EXTRA = Path(__file__).resolve().parent / "extra_blocks.py"
 
 
 def blocks_of(path):
@@ -44,7 +46,7 @@ def blocks_of(path):
 
 def build(examples=EXAMPLES):
     P, origin = {}, {}
-    for f in sorted(Path(examples).glob("*.py")):
+    for f in sorted(Path(examples).glob("*.py")) + [EXTRA]:
         for k, b in blocks_of(f).items():
             p = lang.translate(b)
             if k in P and P[k] != p:
