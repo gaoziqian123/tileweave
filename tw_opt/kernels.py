@@ -14,8 +14,7 @@ from tw_cost import pipeline as P
 from . import joint as J
 from .export import ROOT
 
-RES = ROOT / "hexagon-build" / "results"
-T7 = RES / "dev-t7-cost-solver-20261215"
+T7 = ROOT / "data" / "t7"                      # coefficients and selection rows of the T7 cost-model evaluation (subset)
 cd = lambda a, b: -(-a // b)
 up = lambda a, m: cd(a, m) * m
 W = 6
@@ -23,7 +22,7 @@ W = 6
 
 @lru_cache(None)
 def desc(op):
-    return P.Desc(ROOT / "tileweave/tw_cost/descriptions" / {"fa": "fa_prefill_v4.json", "gemm": "gemm_prefill_packed_v2.json"}[op])
+    return P.Desc(ROOT / "tw_cost/descriptions" / {"fa": "fa_prefill_v4.json", "gemm": "gemm_prefill_packed_v2.json"}[op])
 
 
 USE = {}                       # op -> coefficients used instead of the ones fitted by dev-t7-cost-solver (see calibrate.py)
@@ -75,6 +74,16 @@ FA_NOW = fa_order("VPKSXOF", [2, 3, 1, 1, 2, 3, 0], [2] * 6)          # v4: see 
 LEGACY = [False]                                                     # True: v4 waits for P*V of the previous unit before the next fetch
 
 
+def fa_inverse_copies(S, BR):
+    """How many of the two 128-byte loads of one 64-row step of the inverse stay calls of memcpy on on-chip memory in the compiled kernel (tool chain 21.0.04).
+    One query block: the row count is a constant, none.  Otherwise the compiler has to bound min(BR, S - q) from below; it can when S - q needs no borrow:
+    S = 2^k, or S = 2^k - 2^j with BR a multiple of 2^j.  Then one call is left, otherwise two."""
+    if BR >= S:
+        return 0
+    low = S & -S
+    return 1 if S == low or ((S + low) & S == 0 and BR % low == 0) else 2
+
+
 def fa_phase(s, t, q, switches=()):
     """(dur, sub) of the unit stream of one q block with q query rows.  switches: what-if changes, see candidates.py.
     Coefficients that older fits do not have (per submit, per wait, per job ...) count as 0."""
@@ -89,6 +98,10 @@ def fa_phase(s, t, q, switches=()):
     disp, hs, ds, hw, dw = z("dispatch_stream"), z("hmx_submit"), z("dma_submit"), z("hmx_wait"), z("dma_wait")
     job, xfer = c.get("matrix:job", 0.0), c.get("transfer:job", 0.0)
     tile, out_ = c["matrix:hmx_tile"], c["matrix:hmx_out"]
+    # Terms measured per mechanism; a set without them gives the old sums.  A diagonal x matrix tile in front of a reduction and one that stands alone cost
+    # more than a tile of a reduction; the first product of a head has none.  The inverse costs its vector work plus the copies that stay calls.
+    pre, norm = (c[k] if k in c else tile for k in ("matrix:prefix", "matrix:norm"))
+    inv_row = z("inverse_row_known") + fa_inverse_copies(s["S"], t["BR"]) * z("inverse_copy") if "coordinator:inverse_copy" in c else z("inverse_row")
     kib = c["transfer:dma_kib"] / 1024
     Fq0, Fk, Fv, Kq, Fq, K, S, V, X, Pv, Nm, O, Wr = range(n)
     heads = sorted({0, min(1, s["KVH"] - 1), s["KVH"] - 1})
@@ -112,12 +125,12 @@ def fa_phase(s, t, q, switches=()):
         if "merge_v_x" in switches:
             dur[V, u] -= disp
         dur[X, u] = cd(cd(r, 64), W) * (c["vector:softmax_row"] + cd(kv, 64) * c[FA_KEYS[VERSION[0]][0]]) + disp + dw + 2 * hw + (r * z("fill_row") if first else 0)
-        dur[Pv, u], sub[Pv, u] = R * (k32 * 4 + 4) * tile + R * 4 * out_ + job, hs
+        dur[Pv, u], sub[Pv, u] = R * k32 * 4 * tile + (0.0 if first and "matrix:prefix" in c else R * 4 * pre) + R * 4 * out_ + job, hs
         if last:
-            inv = r * z("inverse_row")
+            inv = r * inv_row
             if "inverse_on_workers" in switches:
-                inv = cd(cd(r, 64), W) * 64 * c["coordinator:inverse_row"] + disp
-            dur[Nm, u], sub[Nm, u] = R * 4 * tile + job, inv + hs
+                inv = cd(cd(r, 64), W) * 64 * inv_row + disp
+            dur[Nm, u], sub[Nm, u] = R * 4 * norm + job, inv + hs
             op = "vector:store_vtcm" if t["store"] else "vector:store_ddr"
             dur[O, u] = cd(q, W) * G * c[op] + disp + hw
             if t["store"]:
@@ -197,16 +210,30 @@ def gemm_phase(s, t, m, switches=()):
     c, N, K = coefficients("gemm"), s["N"], s["K"]
     n_ = cd(N, t["BC"])
     dur, sub = np.full((5, n_), -1.0), np.zeros((5, n_))
-    disp = 0.0 if "no_coordination" in switches else c["coordinator:dispatch"]
+    # With coefficients measured per mechanism the fork-join, the submits, the waits and the start of a job are separate terms, on the
+    # engine that pays them; with the older sets coordinator:dispatch stands for all of them (then every term below is 0).
+    free = "no_coordination" in switches
+    z = lambda k, d=0.0: 0.0 if free else c.get("coordinator:" + k, d)
+    disp = z("fork_join", c["coordinator:dispatch"])
+    hs, hw, ds, dw = z("hmx_submit"), z("hmx_wait"), z("dma_submit"), z("dma_wait")
+    job, xfer = c.get("matrix:job", 0.0), c.get("transfer:job", 0.0)
     for j in range(n_):
         n = min(t["BC"], N - j * t["BC"])
-        dur[0, j] = n * K * 2 / 1024 * c["transfer:dma_kib"]
+        dur[0, j], sub[0, j] = n * K * 2 / 1024 * c["transfer:dma_kib"] + xfer, ds
         if j == 0:
-            dur[1, j] = cd(cd(m, 32) * 16, W) * K / 1024 * c[f"vector:pack_act{t['act_slots']}"] + disp
-        dur[2, j] = cd(m, 32) * cd(n, 32) * ((K // 32) * c["matrix:hmx_tile"] + c["matrix:hmx_out"])
-        dur[3, j] = cd(m // 2, W) * n / 32 * c["vector:unpack_vtcm" if t["out_stage"] else "vector:unpack_ddr"] + disp
+            a = t["act_slots"]                           # bound by its own transfers: fill the chain once, then per KiB (and per row pair with one slot)
+            dur[1, j] = disp + z("pass") + (c[f"pack:fill{a}"] + up(m, 32) * K / 512 * c[f"pack:kib{a}"] + (cd(m, 32) * 16 * c["pack:pair1"] if a == 1 else 0.0) if f"pack:fill{a}" in c
+                                else cd(cd(m, 32) * 16, W) * K / 1024 * c[f"vector:pack_act{a}"])
+        dur[2, j], sub[2, j] = cd(m, 32) * cd(n, 32) * ((K // 32) * c["matrix:hmx_tile"] + c["matrix:hmx_out"]) + job, dw + hs
+        if not t["out_stage"] and "vector:unpack_ddr_kib" in c:      # bound by the write-back to DDR, the same for a row shorter than the write grain
+            conv = m * max(n * 4 / 1024, c.get("transfer:grain_kib", 0.0)) * c["vector:unpack_ddr_kib"]
+        else:
+            conv = cd(m // 2, W) * n / 32 * c["vector:unpack_vtcm" if t["out_stage"] else "vector:unpack_ddr"]
+        dur[3, j] = conv + disp + hw + (dw if t["out_stage"] else 0.0)
         if t["out_stage"]:
-            dur[4, j] = m * n * 4 / 1024 * c["transfer:dma_kib"] + m * c["transfer:dma_row"]
+            # a row shorter than the write grain takes the time of a whole grain
+            dur[4, j] = m * max(n * 4 / 1024, c.get("transfer:grain_kib", 0.0)) * c.get("transfer:out_kib", c["transfer:dma_kib"]) + m * c.get("transfer:out_row", c["transfer:dma_row"]) + xfer
+            sub[4, j] = ds + m * z("flush_row") + m * n * 4 / 1024 * z("flush_kib")
     return dur, sub
 
 

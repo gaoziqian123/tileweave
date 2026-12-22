@@ -1,5 +1,0 @@
-{"written": "before the first run of near()",
- "rule": "1.0 = use the code as it is; >= 0.6 = give this one block to the LLM as a starting point; below = write from scratch",
- "expected": {"softmax_nomask": ["softmax"], "softmax_whole": ["softmax"], "pack_q": ["layout_q", "layout_x"], "pack_state": ["layout_k"], "unpack_half": ["convert_out", "store_y"],
-  "norm_out": ["store_y"], "add_mask_out": ["store_y"], "combine_out": ["convert_out"], "diff_out": ["convert_out"],
-  "diag_inverse": [], "cumsum_g": [], "decay_products": [], "step_sums": [], "row_energy": [], "update_state": ["convert_out", "store_y"]}}

@@ -16,9 +16,13 @@ import assemble
 from case import error as compiler_message
 from programs import HEAD, TEST, TIME
 
-CALIB = P / "hexagon-build/results/dev-hw-calib-20261215"
-TL, L = P / "tilelang", P / "hexagon/library/self"
-T = Path("${HEXAGON_ENV}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin")
+# outside this repository (simulator and phone only): the calibration kit, TileLang with the Hexagon extension, the Hexagon tree, the SDK tools
+RESULTS = Path(os.environ.get("TW_RESULTS", P / "hexagon-build/results"))
+CALIB = RESULTS / "dev-hw-calib-20261215"
+TL = Path(os.environ.get("TILELANG_ROOT", P / "tilelang"))
+HX = Path(os.environ.get("HEXAGON_TREE", P / "hexagon"))
+L = HX / "library/self"
+T = Path(os.environ.get("HEXAGON_TOOLS_BIN") or f"{os.environ.get('HEXAGON_ENV', '')}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin")
 # flags of the phone package of fa_prefill, which needs NOQFP; all blocks belong to attention
 FLAGS = (f"-mcpu=v81 -mv81 -mhvx=v81 -mhmx -mhvx-length=128B -fvectorize -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O3 -fno-lto "
          f"-fno-strict-aliasing -ffp-contract=off -DSELF_HMX_SLOTS=32 -I{L} -I{L}/include -w").split()

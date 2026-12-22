@@ -1,0 +1,253 @@
+{
+  "<kernel body>": {
+    "pipelined": false,
+    "steady_state": [
+      {
+        "op": "run",
+        "block": "let:hpg",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "let:n_chunks",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "load_head_vectors",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "loop:hr",
+        "instance": "c"
+      }
+    ],
+    "lead": {},
+    "lag": {},
+    "rules_fired": [],
+    "simulated_order": [
+      "run let:hpg[0]",
+      "run let:n_chunks[0]",
+      "run load_head_vectors[0]",
+      "run loop:hr[0]"
+    ]
+  },
+  "hr": {
+    "pipelined": false,
+    "steady_state": [
+      {
+        "op": "run",
+        "block": "let:nb",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "job_init",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "loop:cw",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "job_final",
+        "instance": "c"
+      }
+    ],
+    "lead": {},
+    "lag": {},
+    "rules_fired": [],
+    "simulated_order": [
+      "run let:nb[0]",
+      "run job_init[0]",
+      "run loop:cw[0]",
+      "run job_final[0]",
+      "run let:nb[1]",
+      "run job_init[1]",
+      "run loop:cw[1]",
+      "run job_final[1]",
+      "run let:nb[2]",
+      "run job_init[2]",
+      "run loop:cw[2]",
+      "run job_final[2]",
+      "run let:nb[3]",
+      "run job_init[3]",
+      "run loop:cw[3]",
+      "run job_final[3]"
+    ]
+  },
+  "cw": {
+    "pipelined": false,
+    "steady_state": [
+      {
+        "op": "run",
+        "block": "let:nwc",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "job_prep",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:cbt",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "batch:cbt",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "job_unpack",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "loop:st",
+        "instance": "c"
+      }
+    ],
+    "lead": {},
+    "lag": {
+      "let:nwc": 0,
+      "job_prep": 0,
+      "batch:cbt": 0,
+      "job_unpack": 0,
+      "loop:st": 0
+    },
+    "rules_fired": [],
+    "simulated_order": [
+      "run let:nwc[0]",
+      "run job_prep[0]",
+      "submit batch:cbt[0]",
+      "wait batch:cbt[0]",
+      "run job_unpack[0]",
+      "run loop:st[0]",
+      "run let:nwc[1]",
+      "run job_prep[1]",
+      "submit batch:cbt[1]",
+      "wait batch:cbt[1]",
+      "run job_unpack[1]",
+      "run loop:st[1]",
+      "run let:nwc[2]",
+      "run job_prep[2]",
+      "submit batch:cbt[2]",
+      "wait batch:cbt[2]",
+      "run job_unpack[2]",
+      "run loop:st[2]",
+      "run let:nwc[3]",
+      "run job_prep[3]",
+      "submit batch:cbt[3]",
+      "wait batch:cbt[3]",
+      "run job_unpack[3]",
+      "run loop:st[3]"
+    ]
+  },
+  "st": {
+    "pipelined": true,
+    "steady_state": [
+      {
+        "op": "run",
+        "block": "stage_b+stage_a",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:step",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "batch:step",
+        "instance": "c-1"
+      }
+    ],
+    "lead": {},
+    "lag": {
+      "stage_a": 0,
+      "batch:step": 0,
+      "stage_b": 1
+    },
+    "rules_fired": [
+      "S4 stage_b: consumes a dependent async block -> delayed 1 iteration(s)",
+      "S16 stage_b: delayed past stage_a, which reads its previous b.state at the lanes of its own lane tile -> legal when the step period exceeds 1; otherwise no delay",
+      "F1 stage_b[-2] and stage_a: lane-private vector blocks at the two ends of a step -> one dispatch",
+      "P7 ring of loop st: 2 slot(s) (dst=2, mt=2, sct=2, xct=2, xwct=2, ydt=2, yot=2)"
+    ],
+    "simulated_order": [
+      "run stage_a[0]",
+      "submit batch:step[0]",
+      "run stage_a[1]",
+      "submit batch:step[1]",
+      "wait batch:step[0]",
+      "run stage_b[0]",
+      "run stage_a[2]",
+      "submit batch:step[2]",
+      "wait batch:step[1]",
+      "run stage_b[1]",
+      "run stage_a[3]",
+      "submit batch:step[3]",
+      "wait batch:step[2]",
+      "run stage_b[2]",
+      "wait batch:step[3]",
+      "run stage_b[3]"
+    ],
+    "condition": [
+      "period_exceeds",
+      1
+    ],
+    "otherwise": {
+      "pipelined": true,
+      "steady_state": [
+        {
+          "op": "run",
+          "block": "stage_b+stage_a",
+          "instance": "c"
+        },
+        {
+          "op": "submit",
+          "block": "batch:step",
+          "instance": "c"
+        },
+        {
+          "op": "wait",
+          "block": "batch:step",
+          "instance": "c"
+        }
+      ],
+      "lead": {},
+      "lag": {
+        "stage_a": 0,
+        "batch:step": 0,
+        "stage_b": 0
+      },
+      "rules_fired": [
+        "F1 stage_b[-1] and stage_a: lane-private vector blocks at the two ends of a step -> one dispatch"
+      ],
+      "simulated_order": [
+        "run stage_a[0]",
+        "submit batch:step[0]",
+        "wait batch:step[0]",
+        "run stage_b[0]",
+        "run stage_a[1]",
+        "submit batch:step[1]",
+        "wait batch:step[1]",
+        "run stage_b[1]",
+        "run stage_a[2]",
+        "submit batch:step[2]",
+        "wait batch:step[2]",
+        "run stage_b[2]",
+        "run stage_a[3]",
+        "submit batch:step[3]",
+        "wait batch:step[3]",
+        "run stage_b[3]"
+      ]
+    }
+  }
+}

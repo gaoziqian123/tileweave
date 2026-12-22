@@ -1,6 +1,0 @@
-{"specs": {"x": {"shape": [960, 48, 64], "dtype": "float32"}, "dt": {"shape": [960, 48], "dtype": "float32"},
-           "a": {"shape": [48], "dtype": "float32"}, "bm": {"shape": [960, 1, 128], "dtype": "float32"},
-           "cm": {"shape": [960, 1, 128], "dtype": "float32"}, "dt_bias": {"shape": [48], "dtype": "float32"},
-           "s0": {"shape": [48, 64, 128], "dtype": "float32"}, "y": {"shape": [960, 48, 64], "dtype": "float32"},
-           "s1": {"shape": [48, 64, 128], "dtype": "float32"}},
- "params": {"tokens": 960, "heads": 48, "groups": 1, "hpad": 64, "window": 15, "resident": 48}}

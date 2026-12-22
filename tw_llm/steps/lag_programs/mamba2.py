@@ -98,7 +98,7 @@ def CORE(s):
 
 
 # dev-allops-fix2 (2026-12-22) restricted the solve to hpw 1 / slots 3 (CALIBRATED) after the hpw 2/3, slots 2 picks measured 0.82x of the core on the
-# nubia.  dev-ssd-kda-20261222 measured the cause on the phone: three derived blocks (m_x, m_y, m_s) read their row operand from VTCM with scalar loads
+# v79 phone.  dev-ssd-kda-20261222 measured the cause on the phone: three derived blocks (m_x, m_y, m_s) read their row operand from VTCM with scalar loads
 # (+189 / +121 / +37 us at T960); with their register twins (arch_pick.register_twin) the UNRESTRICTED pick is 1.18x faster than the hpw 1 / slots 3
 # plan of the same blocks and 1.21x faster than the core (T960).  The restriction is removed; lag.solve still honours CALIBRATED if a program sets it.
 

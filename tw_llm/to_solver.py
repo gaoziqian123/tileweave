@@ -20,11 +20,9 @@ import numpy as np
 import common as C
 from check import check
 
-HW = Path(__file__).resolve().parents[2] / "hexagon-build/results/dev-hw-calib-20261215"
-sys.path.insert(0, str(HW / "scripts"))
-_argv, sys.argv = sys.argv, [sys.argv[0], "--patched"]          # predict.py then uses the calibrated copy of tw_opt (read-only)
+HW = Path(__file__).resolve().parents[1] / "calib"              # calibration: calib-H.json (coefficients, contention) and predict.py
+sys.path.insert(0, str(HW))
 import predict as PR                                             # its contention formula: scaled, slow, ones, KINDS, part
-sys.argv = _argv
 J, inverse_copies = PR.J, PR.K.fa_inverse_copies
 SMAX, MAX_DELAY, TOP = 2, 4, 5                                    # SMAX: default, MAX_SLOTS in the skeleton overrides it
 SLACK, POOL = 2047, 67583                                        # on-chip allocator: alignment slack per buffer, fixed pool
@@ -50,7 +48,7 @@ def base_calibration(path=None, sk=None):
     """(coefficients, contention) of the set named by COEFFICIENTS in the skeleton.
     gemm: single-mechanism coefficients WITHOUT contention.  This choice was made AFTER the result of H2 was seen (model/verdict-H2.json: mean error
     42 % with contention = not passed, 5.1 % without), so the 5.1 % is a fit to known data, not a test of the model."""
-    h = json.loads(Path(path or HW / "model/calib-H.json").read_text())
+    h = json.loads(Path(path or HW / "calib-H.json").read_text())
     fa, gemm, n = {**h["fa"], **h["fa_patch_terms"]}, {**h["gemm"], **h["gemm_patch_terms"]}, C.THREADS
     # per KiB and thread; the totals in the file are for six threads that share the DDR bandwidth
     more = {"vector:pack_two_buffers": n * gemm["pack:kib2"], "vector:unpack_kib_to_ddr": n * gemm["vector:unpack_ddr_kib"],

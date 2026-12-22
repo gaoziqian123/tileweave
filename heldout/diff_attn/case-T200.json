@@ -1,5 +1,0 @@
-{"specs": {"Q1": {"shape": [12, 200, 128], "dtype": "float16"}, "Q2": {"shape": [12, 200, 128], "dtype": "float16"},
-           "K1": {"shape": [12, 200, 128], "dtype": "float16"}, "K2": {"shape": [12, 200, 128], "dtype": "float16"},
-           "V": {"shape": [12, 200, 256], "dtype": "float16"}, "mask": {"shape": [200, 200], "dtype": "float16"},
-           "output": {"shape": [12, 200, 256], "dtype": "float32"}},
- "params": {"seq": 200, "heads": 12, "BR": 192, "BC": 320, "workers": 6}}

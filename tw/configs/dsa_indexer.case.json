@@ -1,4 +1,0 @@
-{"specs": {"q": {"shape": [960, 64, 128], "dtype": "float16"}, "k": {"shape": [4096, 128], "dtype": "float16"},
-           "w": {"shape": [960, 64], "dtype": "float16"}, "mask": {"shape": [960, 4096], "dtype": "float16"},
-           "res": {"shape": [960, 4096], "dtype": "float32"}},
- "params": {"tokens": 960, "keys": 4096, "heads": 64, "dim": 128, "qr": 8, "o_ring": 26, "group": 32}}

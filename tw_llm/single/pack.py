@@ -12,12 +12,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from check import CALIB, ENV, FLAGS, HERE, L, NOQFP, P, SCATTER, T, TIME, check, generate, source, up
+import os
+
+from check import CALIB, ENV, FLAGS, HERE, HX, L, NOQFP, P, RESULTS, SCATTER, T, TIME, check, generate, source, up
 
 THREADS, MIB = 6, 1 << 20
-HEXENV = Path("${HEXAGON_ENV}")
+HEXENV = Path(os.environ.get("HEXAGON_ENV", ""))
 SDK, NDK = HEXENV / "hexagon/6.7.0.0", HEXENV / "android/ndk/25.2.9519653"
-SOLVER = P / "hexagon-build/results/dev-solver-calib-20261215"
+SOLVER = RESULTS / "dev-solver-calib-20261215"
 # programs of the calibration that keep the matrix engine busy during the clock check; they are measured as well and show whether the phone is as fast as it was then
 GATE = ["hs_24x30d1", "ha_24x16p1d1", "sm_192x640g4", "p_v1n1d12h6"]
 PROCESSES, PAIRS = 4, 8
@@ -111,7 +113,7 @@ def build(cal, out, pkg):
     env = {**ENV, "PATH": f"{shim}:{HEXENV}/android/cmake/4.1.2/bin:{ENV['PATH']}", "HEXAGON_SDK_ROOT": str(SDK), "ANDROID_NDK_ROOT": str(NDK)}
     sh(["cmake", "-B", b, "-S", CALIB / "runner", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_TOOLCHAIN_FILE={NDK}/build/cmake/android.toolchain.cmake", "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-28",
         "-DANDROID_STL=c++_static", "-DPREBUILT_LIB_DIR=android_aarch64", f"-DHEXAGON_SDK_ROOT={SDK}", f"-DHEXAGON_TOOLS_ROOT={tools}", "-DHANDOFF_ARCH=v81", f"-DHANDOFF_VENDOR_LIB={SDK}/ipc/fastrpc/remote/ship/android_aarch64/libcdsprpc.so",
-        f"-DHANDOFF_RPCMEM={next((SOLVER / 'work/tool').glob('rpcmem-*.a'))}", f"-DHEXAGON_TREE={P}/hexagon", f"-DCAL_DIR={cal}"], out / "configure.log", env=env)
+        f"-DHANDOFF_RPCMEM={next((SOLVER / 'work/tool').glob('rpcmem-*.a'))}", f"-DHEXAGON_TREE={HX}", f"-DCAL_DIR={cal}"], out / "configure.log", env=env)
     sh(["cmake", "--build", b, "-j32"], out / "build.log", env=env)
     pkg.mkdir()
     shutil.copy(b / "cal_run", pkg)
@@ -119,7 +121,7 @@ def build(cal, out, pkg):
     sh([T / "hexagon-strip", "--strip-debug", pkg / "libcal-skel.so"], out / "strip.log")
     # every symbol the library leaves open must also be open in a library that has run on the phone: the one of the calibration, or ggml
     opened = lambda f: {x.split()[-1] for x in subprocess.run([T / "hexagon-nm", "-D", "--undefined-only", f], capture_output=True, text=True, check=True).stdout.splitlines()}
-    ran = [CALIB / "work/pkg/libcal-skel.so", *(P / "hexagon-build/results/dev-ggml-latest-baseline-20261210/packages").glob("pkg-*/libggml-htp-v81.so")]
+    ran = [CALIB / "work/pkg/libcal-skel.so", *(RESULTS / "dev-ggml-latest-baseline-20261210/packages").glob("pkg-*/libggml-htp-v81.so")]
     new = opened(pkg / "libcal-skel.so") - set().union(*map(opened, ran))
     assert not new, f"unknown open symbols {new}"
     shutil.rmtree(b)

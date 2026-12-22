@@ -1,5 +1,5 @@
 """Small shapes: generate, compile, run on the simulator, compare with FP64.  No phone.
-usage: ${PROJECT_ROOT}/tilelang/.venv/bin/python -B test_small.py <new output dir> [case ...]
+usage: <python with TileLang> -B test_small.py <new output dir> [case ...]
 Every case runs at three timings: DMA and matrix jobs as late as the waits allow, at submission, and at random moments with NaN in the fresh on-chip
 memory.  A fourth run is a control: in a copy of the generated C the waits that the compiler adds by itself before a worker touches a matrix
 operand are switched off, so only the waits of generate.py are left.  All outputs must be the same bits."""
@@ -18,9 +18,12 @@ import case as FA
 import gemm_case as GEMM
 from generate import generate
 
-TL, L = P / "tilelang", P / "hexagon/library/self"
-S = P / "hexagon-build/results/dev-hw-calib-20261215/h3-measure/scripts"
-T = Path("${HEXAGON_ENV}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin")
+# outside this repository (simulator runs only): TileLang with the Hexagon extension, the Hexagon tree (library/self), the measurement kits, the SDK tools
+TL = Path(os.environ.get("TILELANG_ROOT", P / "tilelang"))
+L = Path(os.environ.get("HEXAGON_TREE", P / "hexagon")) / "library/self"
+RESULTS = Path(os.environ.get("TW_RESULTS", P / "hexagon-build/results"))
+S = RESULTS / "dev-hw-calib-20261215/h3-measure/scripts"
+T = Path(os.environ.get("HEXAGON_TOOLS_BIN") or f"{os.environ.get('HEXAGON_ENV', '')}/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04/Tools/bin")
 CPU = "-mcpu=v81 -mv81 -mhvx=v81 -mhvx-length=128B"
 FLAGS = (f"{CPU} -mhmx -fvectorize -G0 -fdata-sections -ffunction-sections -mllvm -enable-xqf-gen=true -O3 -fno-lto -fno-strict-aliasing "
          f"-ffp-contract=off -DSELF_HMX_SLOTS=32 -I{L} -I{L}/include -w").split()

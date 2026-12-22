@@ -23,7 +23,7 @@ import sys
 import time as clock
 from pathlib import Path
 
-CAL = json.loads((Path(__file__).resolve().parents[3] / "hexagon-build/results/dev-hw-calib-20261215/model/calib-H.json").read_text())["fa"]
+CAL = json.loads((Path(__file__).resolve().parents[2] / "calib/calib-H.json").read_text())["fa"]
 DMA_KIB, DMA_JOB, SUBMIT, WAIT = CAL["transfer:dma_kib"], CAL["transfer:job"], CAL["coordinator:dma_submit"], CAL["coordinator:dma_wait"]
 CAPACITY = 8 << 20
 RESOLUTION = 0.005                   # plans within 0.5 % of the fastest model time tie; the tie goes to the smallest footprint

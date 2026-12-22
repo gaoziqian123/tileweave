@@ -45,8 +45,8 @@ ONCHIP = lambda s, p: WORKERS * (SLOT_BYTES * p["slots"] + HEAD_BYTES * p["group
 # scripts/fit_kda.py of dev-sched-allops-c-20261221).  B, C, D relative to A and the A split fractions: the phase profile of the generated kernel
 # (dev-kda-compiler-b2-20261202 profile-gen-vs-self.json, W6-kimi and W1 sub-phases).  H1..H3: the same profile per head (submission dominated:
 # 6 / 1 / 2 hmx_submit per head on the main thread; calib-H coordinator:hmx_submit 0.384 µs).  step: work_run fork / join (Mamba2 profile).
-# dev-ssd-kda-20261222 refit (scripts/fit_kda_nubia.py, kda/fit-nubia.json): A, fixed and split_extra fitted to 30 nubia v79 times (session sk-k1:
-# core plan, code form groups 1 stride 4, code form groups 2 stride 2; mean |error| 0.77 %, max 2.7 %).  The vivo fit (A 94.938, fixed 79.653,
+# dev-ssd-kda-20261222 refit (scripts/fit_kda_v79.py, kda/fit-v79.json): A, fixed and split_extra fitted to 30 v79 times (session sk-k1:
+# core plan, code form groups 1 stride 4, code form groups 2 stride 2; mean |error| 0.77 %, max 2.7 %).  The v81 phone fit (A 94.938, fixed 79.653,
 # no split_extra) priced the core's tail split as an ideal spread of A; on the phone the split tail is no faster than an unsplit one (sk-k1: core
 # split vs groups 1 no split within 0.5 % on the 7 H32 shapes), so a split tail item pays split_extra on top of the ideal spread.
 PRICES = {"A": 98.566, "B": 98.566 * 457.1 / 10715.5, "C": 98.566 * 312.3 / 10715.5, "D": 98.566 * 1237.9 / 10715.5,

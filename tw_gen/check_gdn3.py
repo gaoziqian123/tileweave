@@ -19,7 +19,7 @@ import check_host as CH
 import ops_ref as R
 
 f16, f32, d64 = np.float16, np.float32, np.float64
-STRESS_TOOL = Path(os.environ.get("GDN_STRESS_TOOL", "../hexagon-build/gdn-stress-tool"))
+STRESS_TOOL = Path(__file__).resolve().parent / "ref"            # gdn_stress.py: the stress input kinds of GDN prefill
 NORMAL = R.KINDS["gdn_prefill"]
 SHAPE = dict(T=128, HK=16, HV=32)
 HEADS = (0, 31)
@@ -30,7 +30,7 @@ _memo = {}
 def stress_kinds():
     if str(STRESS_TOOL) not in sys.path:
         sys.path.append(str(STRESS_TOOL))
-    import stress as S
+    import gdn_stress as S
     return S
 
 

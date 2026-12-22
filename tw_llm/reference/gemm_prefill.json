@@ -1,8 +1,0 @@
-{"source": "gemm_phase / gemm_bytes of the patched tw_opt/kernels.py (out_stage=0, act_slots=2), rewritten by hand in the output format",
-"expected_differences": {},
-"blocks": [
-{"name": "layout_x", "reads": ["X"], "writes": ["x_tiles"], "engine": "vector", "parallel": "ceildiv(rows, 32) * 16", "work": [{"op": "fetch_pack_kib", "amount": "2 * K * 2 / 1024"}], "memory": {"x_tiles": "align_up(BR, 32) * K * 2"}, "temps": {"staging": "threads * 2 * 2 * K * 2"}, "limits": [], "questions": []},
-{"name": "fetch_w", "reads": ["Wp"], "writes": ["w_tiles"], "engine": "transfer", "work": [{"op": "dma_kib", "amount": "cols * K * 2 / 1024"}], "memory": {"w_tiles": "BC * K * 2"}, "temps": {}, "limits": [{"expr": "BC % 32 == 0", "reason": "whole tiles"}], "questions": []},
-{"name": "multiply", "reads": ["x_tiles", "w_tiles"], "writes": ["acc"], "engine": "matrix", "work": [{"op": "tile_mul", "amount": "ceildiv(rows, 32) * ceildiv(cols, 32) * (K // 32)"}, {"op": "tile_out", "amount": "ceildiv(rows, 32) * ceildiv(cols, 32)"}], "memory": {"acc": "align_up(BR, 32) * align_up(BC, 32) * 2"}, "temps": {}, "limits": [], "questions": []},
-{"name": "store_y", "reads": ["acc"], "writes": ["Y"], "engine": "vector", "parallel": "ceildiv(rows, 2)", "work": [{"op": "unpack_kib_ddr", "amount": "2 * max(cols * 4, 512) / 1024"}], "memory": {}, "temps": {}, "limits": [], "questions": []}
-]}

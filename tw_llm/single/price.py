@@ -10,12 +10,12 @@ import sys
 from pathlib import Path
 import numpy as np
 
-CALIB = Path(__file__).resolve().parents[3] / "hexagon-build/results/dev-hw-calib-20261215"
-sys.path.insert(0, str(CALIB / "scripts"))
+CALIB = Path(__file__).resolve().parents[2] / "calib"           # fit.py (process_value), calib-H.json
+sys.path.insert(0, str(CALIB))
 from fit import process_value          # checks status, result hash, clocks (core 2112, HMX 1785.6), linearity; returns us per repetition
 
 LIMIT = .10
-FORK = json.loads((CALIB / "model/calib-H.json").read_text())["terms"]["sync:fork_join"]
+FORK = json.loads((CALIB / "calib-H.json").read_text())["terms"]["sync:fork_join"]
 # block -> forms in the order of preference: {basic operation: amount in points.json}
 FORMS = {"find_range": [{"scan_64": "scan"}], "softmax_nomask": [{"softmax_nomask_group": "group", "softmax_nomask_cell": "cell"}], "norm_out": [{"norm_row_ddr": "row"}, {"norm_kib_ddr": "kib"}]}
 MAIN = {"find_range"}                    # runs on the main thread: no fork and join

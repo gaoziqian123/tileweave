@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-from test_small import ENV, FA, OPS, P, T, TL, W, CASES, link, plan, sh
+from test_small import ENV, FA, OPS, P, RESULTS, T, TL, W, CASES, link, plan, sh
 DIGIT = {"fetch_k": 1, "layout_q": 2, "multiply_qk": 3, "layout_v": 4, "softmax": 5, "multiply_pv": 6, "convert_out": 7}
 
 
@@ -43,7 +43,7 @@ def one(name, small, out):
     py = [sys.executable, "-B"]
     sh([*py, W / "codegen/assemble.py", W / OPS["fa"]["code"], d / "kernel.py"], d / "assemble.log")
     try:
-        sh([*py, P / "hexagon-build/results/dev-fa-v3-20261210/scripts/gen1.py", d / "kernel.py", "fa_prefill", json.dumps(dict(S=s, H=h, KVH=kh)), json.dumps(par), d / "gen"], d / "gen.log", env=ENV, cwd=TL)
+        sh([*py, RESULTS / "dev-fa-v3-20261210/scripts/gen1.py", d / "kernel.py", "fa_prefill", json.dumps(dict(S=s, H=h, KVH=kh)), json.dumps(par), d / "gen"], d / "gen.log", env=ENV, cwd=TL)
     except RuntimeError as e:
         return "v5 不接受这个排法：" + str(e).splitlines()[-1]
     link("fa", (s, h, kh), d / "gen/fa_prefill/generated.c", d)

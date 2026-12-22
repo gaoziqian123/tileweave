@@ -13,7 +13,7 @@ S=$W/ses-$SES; L=$S/logs; PUL=$S/pulled
 ADBB=${ADBB:-${REMOTE_HOME}/env/android/platform-tools/adb}
 SER=${DEVICE_SERIAL}
 ADEV=${ADEV:-$SER}
-P=/data/local/tmp/sbt-zg-$SES
+P=/data/local/tmp/sbt-tw-$SES
 RUNNERS="compiler_run cal_run"
 mkdir -p $L $PUL; rm -f $S/device.done
 log(){ echo "[$(date -Is)] $*" | tee -a $L/driver.log; }
@@ -24,12 +24,12 @@ for p in ${ADBPORTS:-5038}; do
   echo "port $p: $st" >> $L/adb-state.txt
   [ "$st" = device ] && { PORT=$p; break; }
 done
-[ -n "$PORT" ] || { log "V2546A not found on adb server ${ADBPORTS:-5038}: $(tr '\n' ' ' < $L/adb-state.txt)"; done_marker NODEVICE; exit 10; }
+[ -n "$PORT" ] || { log "v81 phone not found on adb server ${ADBPORTS:-5038}: $(tr '\n' ' ' < $L/adb-state.txt)"; done_marker NODEVICE; exit 10; }
 export ANDROID_ADB_SERVER_PORT=$PORT
 ADB="$ADBB -s $ADEV"
 idser=$($ADB shell getprop ro.serialno < /dev/null | tr -d '\r')
 [ "$idser" = "$SER" ] || { log "identity mismatch: $ADEV reports serial '$idser' (want $SER)"; done_marker NODEVICE; exit 10; }
-log "V2546A on adb server $PORT"
+log "v81 phone on adb server $PORT"
 rm -f $S/lockfifo; mkfifo $S/lockfifo
 log "lock: requesting (wait <= $LOCKW s) through existing forward tcp:18022"
 ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519 -p 18022 u0_a371@127.0.0.1 "~/csm/moe-exp/devlock -w $LOCKW sh -c 'echo READY; read release'" < $S/lockfifo > $L/devlock.out 2> $L/devlock.err &

@@ -1,0 +1,109 @@
+{
+  "<kernel body>": {
+    "pipelined": false,
+    "steady_state": [
+      {
+        "op": "run",
+        "block": "loop:mr",
+        "instance": "c"
+      }
+    ],
+    "lead": {},
+    "lag": {},
+    "rules_fired": [],
+    "simulated_order": [
+      "run loop:mr[0]"
+    ]
+  },
+  "mr": {
+    "pipelined": false,
+    "steady_state": [
+      {
+        "op": "run",
+        "block": "prepare_activation",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "loop:chunk",
+        "instance": "c"
+      }
+    ],
+    "lead": {},
+    "lag": {},
+    "rules_fired": [],
+    "simulated_order": [
+      "run prepare_activation[0]",
+      "run loop:chunk[0]",
+      "run prepare_activation[1]",
+      "run loop:chunk[1]",
+      "run prepare_activation[2]",
+      "run loop:chunk[2]",
+      "run prepare_activation[3]",
+      "run loop:chunk[3]"
+    ]
+  },
+  "chunk": {
+    "pipelined": true,
+    "steady_state": [
+      {
+        "op": "wait",
+        "block": "fetch:B",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "matmul:C",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "matmul:C",
+        "instance": "c-1"
+      },
+      {
+        "op": "submit",
+        "block": "fetch:B",
+        "instance": "c+2"
+      },
+      {
+        "op": "run",
+        "block": "store_output",
+        "instance": "c-1"
+      }
+    ],
+    "lead": {
+      "fetch:B": "2"
+    },
+    "lag": {
+      "matmul:C": 0,
+      "store_output": 1
+    },
+    "rules_fired": [
+      "S1 fetch:B: reads nothing produced in this body -> prefetch, distance 2",
+      "S4 store_output: consumes a dependent async block -> delayed 1 iteration(s)"
+    ],
+    "simulated_order": [
+      "submit fetch:B[0]",
+      "submit fetch:B[1]",
+      "wait fetch:B[0]",
+      "submit matmul:C[0]",
+      "submit fetch:B[2]",
+      "wait fetch:B[1]",
+      "submit matmul:C[1]",
+      "wait matmul:C[0]",
+      "submit fetch:B[3]",
+      "run store_output[0]",
+      "wait fetch:B[2]",
+      "submit matmul:C[2]",
+      "wait matmul:C[1]",
+      "run store_output[1]",
+      "wait fetch:B[3]",
+      "submit matmul:C[3]",
+      "wait matmul:C[2]",
+      "run store_output[2]",
+      "wait matmul:C[3]",
+      "run store_output[3]"
+    ]
+  }
+}

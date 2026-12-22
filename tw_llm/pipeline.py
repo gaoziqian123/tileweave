@@ -1,5 +1,5 @@
 """Translation of the LLM -> library -> solver -> kernel -> C -> small shapes on the simulator.  No phone.
-usage: ${PROJECT_ROOT}/tilelang/.venv/bin/python -B pipeline.py <fa | fa_nomask | fa_range | gemm> <dir with blocks.json and addresses.json> <new output dir> [--answered] [--load name] [--assume dir] [--shape S=2048,H=32,KVH=8 ...]
+usage: <python with TileLang> -B pipeline.py <fa | fa_nomask | fa_range | gemm> <dir with blocks.json and addresses.json> <new output dir> [--answered] [--load name] [--assume dir] [--shape S=2048,H=32,KVH=8 ...]
 --shape: these real shapes instead of the ones of the operator (last option).
 --load: for a loop with data as bounds, the load in the skeleton that the plan is chosen for.  --assume <dir>: blocks/<block>.py and assumed.json (prices) of that directory stand in
 for blocks that are not in the library; for tests, such a plan is not a result.
@@ -98,7 +98,7 @@ def small_plans(info):
 def safe(f, *a, **k):
     try:
         return f(*a, **k)
-    except (RuntimeError, SystemExit, subprocess.TimeoutExpired) as e:
+    except (RuntimeError, SystemExit, subprocess.TimeoutExpired, OSError) as e:          # OSError: no Hexagon SDK tools (compile / simulator steps)
         return f"失败 {e}"
 
 

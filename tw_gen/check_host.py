@@ -14,8 +14,8 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-TL = Path(os.environ.get("TILELANG_ROOT", ROOT / "tilelang"))                       # TileLang with the Hexagon extension (HexTile)
-LIB = Path(os.environ.get("TW_LIBRARY", ROOT / "tileweave/tw_llm/library/entries"))  # optional: earlier block library, comparison only
+TL = Path(os.environ.get("TILELANG_ROOT", ROOT / "tilelang"))                       # TileLang with the Hexagon extension (HexTile); default: next to this repository
+LIB = Path(os.environ.get("TW_LIBRARY", HERE.parent / "tw_llm/library/entries"))   # earlier block library, comparison only
 os.environ["TVM_LIBRARY_PATH"] = f"{TL}/build/lib"
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(HERE), str(TL), f"{TL}/3rdparty/tvm/python"]

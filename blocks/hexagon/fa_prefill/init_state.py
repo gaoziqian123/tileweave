@@ -1,6 +1,0 @@
-H.fill(b.output[0], 0)
-H.fill(b.output[1], 0)
-H.fill(b.diagonal, 0)
-H.fill(b.inverse, 0)
-H.fill(b.maxima, -10000.0)
-H.fill(b.sums, 0.0)

@@ -99,7 +99,7 @@ BLOCKS = [
          source="kernel_m6.py:563 (inline in job_hvx)"),
 ]
 
-# Prices of one instance (one head, one chunk) on V2546A, µs.  Vector blocks: single-phase device sessions of dev-gdn-prefill-v3-20261210 (status.txt
+# Prices of one instance (one head, one chunk) on v81 phone, µs.  Vector blocks: single-phase device sessions of dev-gdn-prefill-v3-20261210 (status.txt
 # lines 179, 240, 257: T960, no DMA, no HMX, the handshake skeleton subtracted; 90 group steps per run) divided by 90; p3: the derived pick's own
 # price (dev-block-derive3-20261220 pick-gdn-v3.json).  p_state_pack: not measured alone, estimated (a part of the "p1a + state pack" number).
 # Matrix blocks: tile counts x calib-H (matrix:hmx_tile, matrix:hmx_out).  These are prices for the model, not results.

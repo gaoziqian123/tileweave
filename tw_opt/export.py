@@ -10,22 +10,23 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [p for p in (str(ROOT / "tileweave"), str(ROOT / "tilelang")) if p not in sys.path]
+ROOT = Path(__file__).resolve().parents[1]                     # repository root
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 from tw import build, deps as deps_pass, params as params_pass, parse as parse_pass, schedule as schedule_pass, storage
 from tw.ir import RULES, Fusion, Loop
 from .graph import Graph
 
-STAGE9 = ROOT / "tileweave" / "results" / "stage9"
+STAGE9 = ROOT / "data" / "stage9"                              # config.json and schedule.json of the generated kernels
 KERNELS = ("gemm_prefill", "gemm_prefill_packed", "gemm_pack_weight", "gemm_decode", "fa_prefill", "fa_decode",
            "gdn_prefill", "gdn_decode", "kda_prefill", "mamba2_prefill", "dsa_indexer")
 
 
 def load(kernel, config=None):
-    """Passes 1-5 of tw.build.generate on the input and configuration that produced results/stage9."""
+    """Passes 1-5 of tw.build.generate on the input and configuration that produced data/stage9."""
     config = copy.deepcopy(config) if config else json.loads((STAGE9 / kernel / "config.json").read_text())
     RULES.reset(config.get("off", ()))
-    prog = parse_pass.parse(ROOT / "tileweave" / "tw" / "examples" / f"{kernel}.py")
+    prog = parse_pass.parse(ROOT / "tw" / "examples" / f"{kernel}.py")
     tensors = {k: ({"dtype": v} if isinstance(v, str) else v) for k, v in config.get("tensors", {}).items()}
     deps = deps_pass.analyze(prog, config["workers"]["name"], tensors)
     params = params_pass.Params(prog, config)

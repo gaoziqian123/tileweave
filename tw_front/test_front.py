@@ -1,5 +1,5 @@
 """Checks of the frontend (run with python -B; works on a copy of tw_derive / tw_gen / tw_front in a temp dir).
-  1. translate(blocks.X) == problems.P[X] for the 8 problems (deep equality; differences listed), and derive_variants + render of both dicts are identical
+  1. translate(blocks.X) == problems.P[X] for every problem that blocks.py writes in the frontend style (deep equality; differences listed), and derive_variants + render of both dicts are identical
   2. deliberately wrong blocks give a BlockError naming the file line
   3. line counts of blocks.py and of the same entries in problems.py
 usage: python -B test_front.py <out dir>          writes summary.json"""
@@ -132,7 +132,10 @@ def main(outd):
     import space
     from problems import P
     eq, ok = {}, True
+    missing = [k for k in P if not hasattr(blocks, k)]          # problems with no frontend form in blocks.py (data only in problems.py)
     for k, p in P.items():
+        if k in missing:
+            continue
         q = lang.translate(getattr(blocks, k))
         diff = {f: dict(problems=repr(p[f]), front=repr(q[f])) for f in p if p[f] != q[f]}
         extra = sorted(set(q) - set(p))
@@ -152,7 +155,7 @@ def main(outd):
     ok &= all(r["ok"] for r in wr.values())
     lc = line_counts(tmp)
     print("lines", lc)
-    summary = dict(pass_=bool(ok), python=sys.version.split()[0], tmp_copy=str(tmp), equality=eq, errors=wr, lines=lc,
+    summary = dict(pass_=bool(ok), no_frontend_form=missing, python=sys.version.split()[0], tmp_copy=str(tmp), equality=eq, errors=wr, lines=lc,
                    sources_tested_copy={n: sha((tmp / n).read_text()) for n in ("tw_front/lang.py", "tw_front/blocks.py", "tw_front/test_front.py", "tw_gen/problems.py",
                                                                     "tw_gen/gen.py", "tw_derive/derive.py", "tw_derive/graph.py", "tw_derive/space.py")})
     summary["pass"] = summary.pop("pass_")

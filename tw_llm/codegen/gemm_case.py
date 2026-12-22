@@ -1,12 +1,15 @@
 """GEMM counterpart of case.py.   python gemm_case.py gen <case> <blocks> <out dir> [<block>]  |  make <case> <file.request>  |  judge <case> <file.request> <file.output>
 Reference: FP64 X W^T.  Rule: NMSE <= 5e-4 (ggml), no NaN / Inf, inputs unchanged.  The cases also cover the three kinds of plans that the solver gave."""
 import json
+import os
 import sys
 from pathlib import Path
 import numpy as np
 
 P = Path(__file__).resolve().parents[3]
-LIMIT, TL = 5e-4, P / "tilelang"
+LIMIT, TL = 5e-4, Path(os.environ.get("TILELANG_ROOT", P / "tilelang"))
+RESULTS = Path(os.environ.get("TW_RESULTS", P / "hexagon-build/results"))
+HX = Path(os.environ.get("HEXAGON_TREE", P / "hexagon"))
 # a: last token block odd, last column block short, store before multiply;  b: full blocks of 128 columns, two token blocks;  c: one short column block, fewer blocks than delays
 CASES = {"a": ((77, 224, 128), dict(tiles=dict(BR=64, BC=96), seq=[0, 1, 3, 2], lags=[0, 0, 0, 2], slots=[2, 2])),
          "b": ((128, 512, 256), dict(tiles=dict(BR=64, BC=128), seq=[0, 1, 2, 3], lags=[0, 0, 0, 1], slots=[2, 2])),
@@ -15,7 +18,7 @@ CASES = {"a": ((77, 224, 128), dict(tiles=dict(BR=64, BC=96), seq=[0, 1, 3, 2], 
 
 def compile_kernel(kernel, shape, out, **params):
     """DSL -> C, with the same checks as the hand-written kernel (on-chip bytes <= 8 MiB, no lowering rule switched off)."""
-    sys.path[:0] = [str(TL), str(TL / "3rdparty/tvm/python"), str(P / "hexagon-build/results/dev-gemm-prefill-v2-20261210/scripts")]
+    sys.path[:0] = [str(TL), str(TL / "3rdparty/tvm/python"), str(RESULTS / "dev-gemm-prefill-v2-20261210/scripts")]
     import sweep_gen as S
     op, (m, n, k) = "gemm_prefill_packed", shape
     kern, src = S.kernel_at(op, kernel)
@@ -23,7 +26,7 @@ def compile_kernel(kernel, shape, out, **params):
 
 
 def make(name):
-    sys.path.insert(0, str(P / "hexagon/probes/gemm-packed/tools"))
+    sys.path.insert(0, str(HX / "probes/gemm-packed/tools"))
     from pack_ref import pack_b32
     (m, n, k), g = CASES[name][0], np.random.default_rng(20261215)
     x, w = g.standard_normal((m, k)).astype(np.float16), g.standard_normal((n, k)).astype(np.float16)

@@ -124,12 +124,12 @@ PRIM_REGS_V81 = {"exp2:neg": dict(consts=("h7fff", "h4e40", "h2800", "h03ff", "h
 # truncating Q6_Vh_equals_Vhf where v81 uses Q6_Vh_equals_Vhf_rnd, one instruction for one, so the count is the v81 one.  (PRIM_REGS
 # "exp2:neg", the register model the derivation uses, still describes the old v79 lowering; not changed here.)
 EXP2_OPS = {"v79": {"any": 24, "neg": 12}, "v81": {"any": 24, "neg": 12}}
-# reason (2026-12-22 dev-exp2-derive-v79-20261222, nubia v79 phone): the v79 toolchain (hexagon-clang 21.0.04, -O2/-O3 with -mllvm
+# reason (2026-12-22 dev-exp2-derive-v79-20261222, v79 phone): the v79 toolchain (hexagon-clang 21.0.04, -O2/-O3 with -mllvm
 # -disable-handle-qfp, the FA C-flag rule) miscompiles the qf32 lane-sum states (HexTile lowering rule lane_sum: self_hvx_lane_sum_*_qf32) of
 # a derived block that uses the fixed-point exp2 ('n'): FA decode fad_exp nPb4u1nt_k (dev-allops-fix2-20261222: rows 2/3 of a quad ~2^106,
 # n1_inf NMSE 0.330) and FA prefill softmax kPPb4u1nt (this batch: S960 / S2048 causal NMSE 0.52, dense right).  Same code with lane_sum off
 # (IEEE lane sums) is right on the phone (S960 causal 4.45e-7 = core), and still faster than the 'a' twin (S960 dense 2240 vs 2480 us);
-# v81 runs the same code right (vivo derive3).  False = the pick keeps its 'n' twin but is generated with lowering rule lane_sum off
+# v81 runs the same code right (v81 phone derive3).  False = the pick keeps its 'n' twin but is generated with lowering rule lane_sum off
 # (arch_pick.lowering_disable).  Architectures not listed: True (v85 assumed as v81, not measured).
 QF32_LANE_SUM_WITH_FIXED_EXP2 = {"v79": "checked", "v81": True}
 # reason (2026-12-22 dev-fa-gap-v79-20261222, narrowing of the line above; v79 was False): the error is a toolchain error that depends on the
@@ -156,7 +156,7 @@ QF32_LANE_SUM_CHECKED = {
 # (softmax_worker_<n>_callback); the same compile with -mllvm -enable-misched=false is right.  No source-level form is known that avoids it
 # in general, hence the per-variant check above.
 
-# reason (2026-12-22 dev-fa-gap-v79-20261222, nubia v79 phone, session g-a1): phone price of the derived block variants, i.e. the whole-kernel
+# reason (2026-12-22 dev-fa-gap-v79-20261222, v79 phone, session g-a1): phone price of the derived block variants, i.e. the whole-kernel
 # time with this variant and everything else as the current pick (FA prefill: fa_range plan, layout_q nRb32u1t, layout_v nRb32u1t_z,
 # convert_out nRb2u2twdk), geomean of the lowest process medians (3 processes) over S960 H32 KVH8 (gqa 4: the w4 path), S512 H16 KVH8 and
 # S1024 H12 KVH2 (gqa 2 / 6: the w2 path), dense and causal masks.  Each variant generated with the lowering rules arch_pick.lowering_disable
@@ -174,7 +174,7 @@ BLOCK_PRICE = {
     },
 }
 
-# reason (2026-12-22 dev-gdn-p4-20261222, nubia v79 gp960): a per-row operand read as a SCALAR load from VTCM (H.broadcast(x[i]) of a VTCM
+# reason (2026-12-22 dev-gdn-p4-20261222, v79 gp960): a per-row operand read as a SCALAR load from VTCM (H.broadcast(x[i]) of a VTCM
 # row: one scalar load + splat per row) stalls the scalar pipe of the row loop; taken from a vector register lane (R20 'l': the row vector
 # loaded once per 64 rows) or loaded once before the row loop (R36 'h': an operand whose index is the same for every row) it does not.
 # A row operand that is reloaded every row from a buffer the loop also stores to may alias that store for the compiler and keeps the

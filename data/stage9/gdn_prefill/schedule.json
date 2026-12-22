@@ -1,0 +1,354 @@
+{
+  "<kernel body>": {
+    "pipelined": false,
+    "steady_state": [
+      {
+        "op": "run",
+        "block": "loop:hb",
+        "instance": "c"
+      }
+    ],
+    "lead": {},
+    "lag": {},
+    "rules_fired": [],
+    "simulated_order": [
+      "run loop:hb[0]"
+    ]
+  },
+  "hb": {
+    "pipelined": false,
+    "steady_state": [
+      {
+        "op": "submit",
+        "block": "fetch:sr",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "fetch:sr",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "loop:c",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "store:S1",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "store:S1",
+        "instance": "c"
+      }
+    ],
+    "lead": {},
+    "lag": {
+      "fetch:sr": 0,
+      "loop:c": 0,
+      "store:S1": 0
+    },
+    "rules_fired": [
+      "S8 store:S1: not read in this body, the loop is not peeled -> waited right after the submit"
+    ],
+    "simulated_order": [
+      "submit fetch:sr[0]",
+      "wait fetch:sr[0]",
+      "run loop:c[0]",
+      "submit store:S1[0]",
+      "wait store:S1[0]",
+      "submit fetch:sr[1]",
+      "wait fetch:sr[1]",
+      "run loop:c[1]",
+      "submit store:S1[1]",
+      "wait store:S1[1]",
+      "submit fetch:sr[2]",
+      "wait fetch:sr[2]",
+      "run loop:c[2]",
+      "submit store:S1[2]",
+      "wait store:S1[2]",
+      "submit fetch:sr[3]",
+      "wait fetch:sr[3]",
+      "run loop:c[3]",
+      "submit store:S1[3]",
+      "wait store:S1[3]"
+    ]
+  },
+  "c": {
+    "pipelined": true,
+    "steady_state": [
+      {
+        "op": "wait",
+        "block": "fetch:ready",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "fetch:ready",
+        "instance": "c+1"
+      },
+      {
+        "op": "run",
+        "block": "phase1a",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:kk",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:vi",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "phase1b",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:qk",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:oi",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "batch:kk",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "phase2",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:prod",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "batch:qk",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "phase3",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:inv10",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:delta",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "batch:delta",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "phase4",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:oa",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "batch:su",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "store:output",
+        "instance": "c-1"
+      },
+      {
+        "op": "wait",
+        "block": "batch:oa",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "phase5",
+        "instance": "c"
+      },
+      {
+        "op": "submit",
+        "block": "store:output",
+        "instance": "c"
+      },
+      {
+        "op": "wait",
+        "block": "batch:su",
+        "instance": "c"
+      },
+      {
+        "op": "run",
+        "block": "phase6",
+        "instance": "c"
+      }
+    ],
+    "lead": {
+      "fetch:ready": "1"
+    },
+    "lag": {
+      "phase1a": 0,
+      "batch:kk": 0,
+      "batch:vi": 0,
+      "phase1b": 0,
+      "batch:qk": 0,
+      "batch:oi": 0,
+      "phase2": 0,
+      "batch:prod": 0,
+      "phase3": 0,
+      "batch:inv10": 0,
+      "batch:delta": 0,
+      "phase4": 0,
+      "batch:oa": 0,
+      "batch:su": 0,
+      "phase5": 0,
+      "store:output": 0,
+      "phase6": 0
+    },
+    "rules_fired": [
+      "S1 fetch:ready: reads nothing produced in this body -> prefetch, distance 1",
+      "S4- phase2: not delayed behind batch:kk, a buffer between them is used in place",
+      "S4- phase3: not delayed behind batch:vi, a buffer between them is used in place",
+      "S4- phase3: not delayed behind batch:qk, a buffer between them is used in place",
+      "S4- batch:inv10: not delayed behind batch:prod, a buffer between them is used in place",
+      "S4- batch:delta: not delayed behind batch:inv10, a buffer between them is used in place",
+      "S4- phase4: not delayed behind batch:delta, a buffer between them is used in place",
+      "S4- phase5: not delayed behind batch:oi, a buffer between them is used in place",
+      "S4- phase5: not delayed behind batch:oa, a buffer between them is used in place",
+      "S4- phase6: not delayed behind batch:su, a buffer between them is used in place",
+      "S12 batch:vi: completed once batch:qk is waited for",
+      "S11 batch:inv10: reads batch:prod on the same engine -> queue order, no wait",
+      "S11 batch:delta: reads batch:inv10 on the same engine -> queue order, no wait",
+      "S12 batch:oi: completed once batch:delta is waited for",
+      "S12 batch:prod: completed once batch:delta is waited for",
+      "S12 batch:inv10: completed once batch:delta is waited for",
+      "S8 store:output: output leaves the loop -> waited 1 iteration(s) later, before its source is rewritten",
+      "S15 fetch:ready: 2 slots for distance 1 -> next prefetch submitted right after the wait",
+      "P7 ring of loop c: 2 slot(s) (beta=1, braw=2, g=1, graw=2, kr=2, qr=2, vr=2)"
+    ],
+    "simulated_order": [
+      "submit fetch:ready[0]",
+      "wait fetch:ready[0]",
+      "submit fetch:ready[1]",
+      "run phase1a[0]",
+      "submit batch:kk[0]",
+      "submit batch:vi[0]",
+      "run phase1b[0]",
+      "submit batch:qk[0]",
+      "submit batch:oi[0]",
+      "wait batch:kk[0]",
+      "run phase2[0]",
+      "submit batch:prod[0]",
+      "wait batch:qk[0]",
+      "run phase3[0]",
+      "submit batch:inv10[0]",
+      "submit batch:delta[0]",
+      "wait batch:delta[0]",
+      "run phase4[0]",
+      "submit batch:oa[0]",
+      "submit batch:su[0]",
+      "wait batch:oa[0]",
+      "run phase5[0]",
+      "submit store:output[0]",
+      "wait batch:su[0]",
+      "run phase6[0]",
+      "wait fetch:ready[1]",
+      "submit fetch:ready[2]",
+      "run phase1a[1]",
+      "submit batch:kk[1]",
+      "submit batch:vi[1]",
+      "run phase1b[1]",
+      "submit batch:qk[1]",
+      "submit batch:oi[1]",
+      "wait batch:kk[1]",
+      "run phase2[1]",
+      "submit batch:prod[1]",
+      "wait batch:qk[1]",
+      "run phase3[1]",
+      "submit batch:inv10[1]",
+      "submit batch:delta[1]",
+      "wait batch:delta[1]",
+      "run phase4[1]",
+      "submit batch:oa[1]",
+      "submit batch:su[1]",
+      "wait store:output[0]",
+      "wait batch:oa[1]",
+      "run phase5[1]",
+      "submit store:output[1]",
+      "wait batch:su[1]",
+      "run phase6[1]",
+      "wait fetch:ready[2]",
+      "submit fetch:ready[3]",
+      "run phase1a[2]",
+      "submit batch:kk[2]",
+      "submit batch:vi[2]",
+      "run phase1b[2]",
+      "submit batch:qk[2]",
+      "submit batch:oi[2]",
+      "wait batch:kk[2]",
+      "run phase2[2]",
+      "submit batch:prod[2]",
+      "wait batch:qk[2]",
+      "run phase3[2]",
+      "submit batch:inv10[2]",
+      "submit batch:delta[2]",
+      "wait batch:delta[2]",
+      "run phase4[2]",
+      "submit batch:oa[2]",
+      "submit batch:su[2]",
+      "wait store:output[1]",
+      "wait batch:oa[2]",
+      "run phase5[2]",
+      "submit store:output[2]",
+      "wait batch:su[2]",
+      "run phase6[2]",
+      "wait fetch:ready[3]",
+      "run phase1a[3]",
+      "submit batch:kk[3]",
+      "submit batch:vi[3]",
+      "run phase1b[3]",
+      "submit batch:qk[3]",
+      "submit batch:oi[3]",
+      "wait batch:kk[3]",
+      "run phase2[3]",
+      "submit batch:prod[3]",
+      "wait batch:qk[3]",
+      "run phase3[3]",
+      "submit batch:inv10[3]",
+      "submit batch:delta[3]",
+      "wait batch:delta[3]",
+      "run phase4[3]",
+      "submit batch:oa[3]",
+      "submit batch:su[3]",
+      "wait store:output[2]",
+      "wait batch:oa[3]",
+      "run phase5[3]",
+      "submit store:output[3]",
+      "wait batch:su[3]",
+      "run phase6[3]",
+      "wait store:output[3]"
+    ]
+  }
+}

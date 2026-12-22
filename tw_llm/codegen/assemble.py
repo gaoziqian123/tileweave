@@ -4,13 +4,14 @@ Exit 1: a block file breaks the rules of fill_prompt.md; the message names the b
 import ast
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HAND = HERE.parent / "reference/blocks"
-V5 = HERE.parents[2] / "tilelang/examples/hexagon/fa_prefill_v5/kernel.py"
+V5 = Path(os.environ.get("TILELANG_ROOT", HERE.parents[2] / "tilelang")) / "examples/hexagon/fa_prefill_v5/kernel.py"
 V5_SHA = "a14da0d0"
 NAMES = ["layout_q", "layout_k", "layout_v", "softmax", "invert_sums", "convert_out"]
 # bodies of v5 that go away: the six blocks and the older variants of softmax

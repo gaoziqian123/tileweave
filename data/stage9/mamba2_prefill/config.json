@@ -1,0 +1,17 @@
+{
+  "workers": {
+    "name": "workers",
+    "value": 6
+  },
+  "tiles": {
+    "hr": {
+      "size": "resident"
+    },
+    "cw": {
+      "size": "window"
+    },
+    "st": {
+      "size": "workers"
+    }
+  }
+}

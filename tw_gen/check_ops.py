@@ -463,10 +463,10 @@ def gemm_run(problem, so, c):
 # weak and their _v8 forms: v and S0 x8; Mamba2 the 10 frozen variants + real_x8 / cancel_x8: x and S0 x8; DSA the frozen variants except q_x4096,
 # invalid by construction).  Block inputs per head and 64-token chunk from the FP64 oracle split at the chunk boundaries: the state at the chunk start,
 # the chunk's outputs and end state, and the HMX products the kernel forms (rounded to float16 like an HMX output).
-HX = Path(os.environ.get("HEXAGON_TREE", "../hexagon"))
-for _d in ("kernel/kda/prefill/tests", "kernel/mamba2/prefill/tests", "kernel/dsa_indexer/tests"):
-    if str(HX / _d) not in sys.path:
-        sys.path.append(str(HX / _d))
+# ref/: copies of those generators and FP64 oracles (kda_inputs / kda_oracle, mamba2_inputs / mamba2_oracle, dsa_indexer_inputs / dsa_indexer_oracle)
+REF = Path(__file__).resolve().parent / "ref"
+if str(REF) not in sys.path:
+    sys.path.append(str(REF))
 SCALED = {"kimi_v8": ("kimi", 8), "stress_v8": ("stress", 8), "weak_v8": ("weak", 8), "real_x8": ("real", 8), "cancel_x8": ("cancel", 8)}
 KDA_KINDS = ("kimi", "stress", "weak", "kimi_v8", "stress_v8", "weak_v8")
 SSD_KINDS = ("real", "dt_big", "a_zero_long", "weak_decay", "dt_switch", "mixed_heads", "dt_tiny", "bc_large", "s0_big", "cancel", "real_x8", "cancel_x8")
@@ -969,9 +969,10 @@ PROGRAM["tr_rt16"], RUN["tr_rt16"], OPERATOR["tr_rt16"] = (lambda problem, text:
 PROGRAM["kda_ct"] = lambda problem, text: text + _G3.cp_prog("kda_ct", CASES_NOW[0])
 PROGRAM["kda_vr"] = lambda problem, text: text + _G3.cp_prog("kda_vr", CASES_NOW[0])
 
-if __name__ == "__main__":
-    print(json.dumps(check(sys.argv[1], Path(sys.argv[2]).read_text()), indent=1))
-
 # ---- 2026-12-22 qwen35-ops-a: Qwen3.5-0.8B small-operator blocks (check_qwen.py), float32, ggml limit 1e-7, normal + stress kinds
 import check_qwen as _QW  # noqa: E402
 _QW.register(CASES, PROGRAM, RUN, OPERATOR, LIMIT, judge)
+
+
+if __name__ == "__main__":
+    print(json.dumps(check(sys.argv[1], Path(sys.argv[2]).read_text()), indent=1))
