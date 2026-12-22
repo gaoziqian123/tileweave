@@ -21,9 +21,13 @@ Module level (read when @block runs, so i / j may be redefined before the next b
   name = scalar()                                run-time integer used in an index, e.g. Row[f32, first_row + i]
   name = const(v)                                a named constant (log2e is known)
 Parameters: inputs Fmt[dtype, index..] (default index i); `= absent(v)`: optional, stands for v when not passed; State[Fmt[..]] = init: a state.
-Formats: Row | Tile | Vec | Diag, dtypes f16 | f32.  .pad(rows="any" | 0 | None, cols=0 | None), .layout("layout").
+Formats: Row | Tile | Vec | Diag, dtypes f16 | f32.  Index None: no leading index (Row[f32, None]: the same row for every i); a constant index (Vec[f32, 0]): one
+  value for every row (2026-12-21).  .pad(rows="any" | "kept" | 0 | None, cols=0 | None), .layout("layout").
+  .T (inputs): the transposed view of the buffer -- element (i, j) of the block is element (j, i) of the buffer (2026-12-21 derive-allops2).
+Functions: where(a > b, x, y), max(a, b), exp2, exp, log, half (round to float16), max_j / sum_j (over the columns), max_i / sum_i / cumsum_i (over the rows).
   pad defaults: inputs none; outputs rows "any" for tile / diag / vec (HMX reads whole 32-row tiles), none for row (the rows behind may be other data).
-@block(name=kernel function name, names={python name: buffer parameter}, order=python names first in the signature, temp=(parameter, rows per thread))
+@block(name=kernel function name, names={python name: buffer parameter}, order=python names first in the signature, temp=(parameter, rows per thread),
+       le=[(a, b)]: premise of the caller, input a <= input b at every place (2026-12-21; problem key "order", read by graph.le_facts for R8))
 Generated, by rule:
   tensors     required inputs, outputs (body order), states (old, new; parameter order), optional inputs
   signature   tid, nworkers, buffers (order= first, then tensor order), temp, index scalars, run-time lengths, compile-time lengths, layouts, facts
@@ -44,7 +48,9 @@ __all__ = ["block", "translate", "rows", "cols", "fact", "scalar", "const", "abs
 KNOWN = {"log2e": 1.4426950408889634}
 DTYPES = {"f16": "float16", "f32": "float32"}
 FORMATS = {"Row": "row", "Tile": "tile", "Vec": "vec", "Diag": "diag"}
-CALLS = {"where": 3, "max": 2, "exp2": 1, "max_j": 1, "sum_j": 1}
+CALLS = {"where": 3, "max": 2, "exp2": 1, "max_j": 1, "sum_j": 1,
+         "exp": 1, "log": 1, "half": 1, "wide": 1, "sum_i": 1, "max_i": 1, "cumsum_i": 1}     # 2026-12-21 derive-allops2: e^x, ln x (float32), float16 rounding, over i
+CALLS["rsqrt"] = 1          # 2026-12-22 qwen35-ops-a: 1 / sqrt(x), float32 (tw_derive device_hexagon RSQRT_FORM)
 BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div)
 
 
@@ -93,8 +99,8 @@ Tile = Row = Vec = Diag = State = f16 = f32 = _Sym()
 
 
 class Block:
-    def __init__(s, fn, name, names, order, temp):
-        s.fn, s.name, s.names, s.order, s.temp = fn, name or fn.__name__, dict(names or {}), order, temp
+    def __init__(s, fn, name, names, order, temp, le=None):
+        s.fn, s.name, s.names, s.order, s.temp, s.le = fn, name or fn.__name__, dict(names or {}), order, temp, le
         s.env = {k: v for k, v in fn.__globals__.items() if isinstance(v, (Rows, Cols, Fact, Scalar, Const))}     # snapshot at definition
         s.file, s.first = inspect.getsourcefile(fn), fn.__code__.co_firstlineno
 
@@ -102,10 +108,10 @@ class Block:
         raise BlockError(f"block {s.name} is a specification; translate() it")
 
 
-def block(fn=None, *, name=None, names=None, order=None, temp=None):
+def block(fn=None, *, name=None, names=None, order=None, temp=None, le=None):
     if fn is not None:
-        return Block(fn, name, names, order, temp)
-    return lambda f: Block(f, name, names, order, temp)
+        return Block(fn, name, names, order, temp, le)
+    return lambda f: Block(f, name, names, order, temp, le)
 
 
 # ---------------------------------------------------------------- translation
@@ -122,13 +128,17 @@ class _Tr:
     # -- formats
     def fmt(s, n, where):
         """annotation -> dict(state, fmt, dtype, index, pad_i, pad_j, layout, set: explicitly given keys)"""
-        out = dict(state=False, index=("i",), pad_i=None, pad_j=None, layout=None, set=set())
-        while isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+        out = dict(state=False, index=("i",), pad_i=None, pad_j=None, layout=None, view=None, set=set())
+        while isinstance(n, ast.Attribute) and n.attr == "T" or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if isinstance(n, ast.Attribute):                # Row[f16].T: a transposed view
+                out["view"] = "T"
+                n = n.value
+                continue
             m, args, kw = n.func.attr, n.args, {k.arg: k.value for k in n.keywords}
             if m == "pad" and not args and set(kw) <= {"rows", "cols"}:
                 for k, v in kw.items():
                     val = s.literal(v, where)
-                    ok = ("any", 0, None) if k == "rows" else (0, None)
+                    ok = ("any", "kept", 0, None) if k == "rows" else (0, None)
                     if val not in ok:
                         s.err(v, f"pad({k}=...) must be one of {ok}, not {val!r}")
                     out["pad_i" if k == "rows" else "pad_j"] = val
@@ -136,7 +146,7 @@ class _Tr:
             elif m == "layout" and len(args) <= 1 and not kw:
                 out["layout"] = s.literal(args[0], where) if args else "layout"
             else:
-                s.err(n, f"unknown format method .{m}(...) in {where} (known: .pad(rows=, cols=), .layout(name))")
+                s.err(n, f"unknown format method .{m}(...) in {where} (known: .pad(rows=, cols=), .layout(name), .T)")
             n = n.func.value
         if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == "State":
             inner = s.fmt(n.slice, where)
@@ -152,6 +162,8 @@ class _Tr:
             for e in items[1:]:
                 s.index_names(e, where)
             out["index"] = tuple(ast.unparse(e) for e in items[1:])
+            if out["index"] == ("None",):           # Row[f32, None]: no leading index, one row for every i (2026-12-21)
+                out["index"] = ()
         return out
 
     def literal(s, n, where):
@@ -227,6 +239,8 @@ class _Tr:
                 s.err(a, f"parameter `{a.arg}` has no format annotation")
             spec = s.fmt(a.annotation, f"parameter `{a.arg}`")
             spec["node"], spec["init"], spec["absent"] = a, None, None
+            if spec["view"] and (spec["state"] or d is not None):
+                s.err(a, f"`{a.arg}`: a transposed view (.T) is a plain input")
             if spec["state"]:
                 if d is None:
                     s.err(a, f"state `{a.arg}` needs its first value: `{a.arg}: State[..] = value`")
@@ -248,6 +262,8 @@ class _Tr:
                 spec, v = s.fmt(v.right, f"the output `{t}`"), v.left
                 if spec["state"]:
                     s.err(st, f"`{t}`: State[..] is for parameters only")
+                if spec["view"]:
+                    s.err(st, f"`{t}`: a transposed view (.T) is for inputs only")
             for x in ast.walk(v):
                 if isinstance(x, ast.Name) and x.id in env:
                     used.add(env[x.id])
@@ -288,7 +304,7 @@ class _Tr:
 
         # tensors: required inputs, outputs, states (old, new), optional inputs
         P = lambda k: b.names.get(k, k)
-        mk = lambda param, sp, **kw: T(param, sp["dtype"], sp["fmt"], sp["index"], sp["pad_i"], sp["pad_j"], layout=sp["layout"], **kw)
+        mk = lambda param, sp, **kw: T(param, sp["dtype"], sp["fmt"], sp["index"], sp["pad_i"], sp["pad_j"], layout=sp["layout"], view=sp.get("view"), **kw)
         tensors = {}
         for k, sp in params.items():
             if not sp["state"] and sp["absent"] is None:
@@ -345,9 +361,15 @@ class _Tr:
             if t.layout and t.layout not in layouts:
                 layouts.append(t.layout)
         args = buffers + ([b.temp[0]] if b.temp else []) + list(s.scalars) + lengths + ctime + layouts + list(facts)
-        return dict(eqs="\n".join(eqs), consts=consts, axes=dict(i=(i.length, None, i.multiple), j=(j.length, j.pad_to, j.multiple)), facts=facts,
-                    runtime=runtime, signature=f"def {b.name}(tid, nworkers, {', '.join(args)}):", tensors=tensors,
-                    state=dict(newstate), temp=tuple(b.temp) if b.temp else None)
+        out = dict(eqs="\n".join(eqs), consts=consts, axes=dict(i=(i.length, None, i.multiple), j=(j.length, j.pad_to, j.multiple)), facts=facts,
+                   runtime=runtime, signature=f"def {b.name}(tid, nworkers, {', '.join(args)}):", tensors=tensors,
+                   state=dict(newstate), temp=tuple(b.temp) if b.temp else None)
+        if b.le:                                    # premise of the caller: input a <= input b at every place (graph.le_facts, R8)
+            for a_, b_ in b.le:
+                if a_ not in tensors or b_ not in tensors:
+                    s.err(f, f"le= names `{a_}` / `{b_}`: not tensors of the block")
+            out["order"] = tuple((a_, b_) for a_, b_ in b.le)
+        return out
 
 
 def translate(b):

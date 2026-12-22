@@ -31,7 +31,7 @@ def hoist(g, desc):
         return None
     rows_reg = LY.rows_per_register("vec", "float16")
     assert rows_reg % desc["B"] == 0 and D.VEC_ALLOC_ROWS % D.TILE_ROWS == 0
-    vecs = sorted(x for x in g.t if g.t[x].fmt == "vec" and x not in g.defs and g.t[x].param not in g.written
+    vecs = sorted(x for x in g.t if g.t[x].fmt == "vec" and x not in g.defs and g.t[x].index == ("i",) and g.t[x].param not in g.written
                   and any(u == x and k == "bcast" for u, _, k in g.edges))
     return dict(strip_rows=rows_reg, bundles_per_strip=rows_reg // desc["B"], hoisted=[g.t[x].param for x in vecs],
                 why="leaves not written by the block; index depends on p only through p*B//%d" % rows_reg)

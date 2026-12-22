@@ -18,6 +18,9 @@ def one_variant(tw, problem, src_file, work):
     sys.dont_write_bytecode = True
     import check_host as CH
     text = Path(src_file).read_text()
+    import check_ops as CO                                                # 2026-12-21: blocks of the other operators (operator input kinds, operator NMSE rule)
+    if problem in CO.CASES:
+        return CO.check(problem, text)
     if problem == "gdn_p3_fused":
         import re
         import bench_gdn as BG

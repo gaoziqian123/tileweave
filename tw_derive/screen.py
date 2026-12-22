@@ -18,6 +18,8 @@ import itertools
 
 import numpy as np
 
+import colwise as CW
+import transpose as TR
 import derive
 import device_hexagon as D
 import layout as LY
@@ -43,7 +45,7 @@ def tree_ops(g, e, exp, seen):
         seen.add(e[1])
         return tree_ops(g, g.defs[e[1]], exp, seen)
     kids = [tree_ops(g, x, exp, seen) for x in g.kids(e)]
-    own = W(g.typ(e)) * (prim_cost(k, exp) if k in ("exp2", "inv") else 1)
+    own = W(g.typ(e)) * (prim_cost(k, exp) if k in ("exp2", "inv", "exp", "log") else 1)
     if W(g.typ(e)) == 2 and any(g.typ(x) == "float16" for x in g.kids(e) if x[0] != "const"):
         own += 1                                                   # the widening of a float16 operand
     return own + sum(o for o, _ in kids), own + max([d for _, d in kids] + [0])
@@ -82,9 +84,14 @@ def loop_features(g, c, d, k, exp):
 def features(p, d, shape, threads=6):
     """feature vector of descriptor d at shape (rows, valid columns, full columns) for the BUSIEST of `threads` threads (items: groups of 64 rows when the block
     writes per-row values, else bundles; R4/R5); copies (R18): the first (present) copy"""
+    if d.get("kind") == "transpose":
+        return TR.features(p, d, shape, threads)
+    if d.get("kind") == "colwise":
+        return CW.features(p, d, shape, threads)
     g = Graph(p)
     at, n = g.passes()
-    rows, valid, full = shape
+    rows, valid, full = shape[:3]
+    env = shape[3] if len(shape) > 3 else {}                            # R34 (2026-12-21): values of names of the row extent, e.g. {"gqa": 4}
     B, U = d["B"], d["U"]
     tail = d["rows_tail"]
     rc = -(-rows // D.TILE_ROWS) * D.TILE_ROWS if tail in ("whole", "whole_zero") else rows
@@ -92,22 +99,28 @@ def features(p, d, shape, threads=6):
     cg = -(-valid // 64)
     item = 64 if any(g.domain(o) == "i" for o in g.outs) else B
     rc = min(rc, -(-(-(-rc // item)) // threads) * item)                 # rows of the busiest thread
+    if d.get("rowsplit"):                                              # R34: the threads take whole rows a of the axis A * n (n rows each)
+        nn = env[d["rowsplit"][1]]
+        rc = -(-(rows // nn) // threads) * nn
     zeros = -(-zeros // threads)
     bundles = -(-rc // B)
     ops = lat = spill = 0.0
     for k in range(n):
         c = derive.pass_content(g, k, d["carry"])
         o, dep = loop_features(g, c, d, k, d["exp"])
+        if d.get("direct"):                                            # R29: the tile pair is read by the pair store itself (no register load of the tile)
+            o -= sum(W(g.t[g.defs[x][1]].dtype) for x in d["direct_outputs"] if at[x] == k)
         ops += o
         lat += dep
     strict = d.get("regs_strict") or [0]
     spill = sum(max(0, r - D.NREGS) for r in strict[:n])
     out_tiles = sum(1 for o in g.outs if g.domain(o) == "ij" and g.t[o].fmt == "tile")
     vec_in = sum(1 for x in g.t if g.t[x].fmt == "vec" and x not in g.defs and any(u == x and kk == "bcast" for u, _, kk in g.edges))   # per-row operands read per row
+    divs = len(derive.index_divisions(p)) if d.get("direct") and not d.get("rowsplit") else 0      # R34: run-time divisions per bundle (device INDEX_DIV_BUNDLES)
     return np.array([rc * cg * ops + zeros * (full // 64) * out_tiles,
                      rc * cg * lat / (B * U),
                      bundles * n * (-(-cg // U)),
-                     bundles * n,
+                     bundles * n + bundles * divs * D.INDEX_DIV_BUNDLES,
                      rc * cg * spill,
                      rc * vec_in * (0 if d["lanes"] else 1),          # a scalar load + splat per row (memory latency on the scalar side)
                      rc * vec_in * (1 if d["lanes"] else 0),          # R20/R21: the lane of a register loaded once per 64 rows
@@ -115,7 +128,7 @@ def features(p, d, shape, threads=6):
 
 
 def scratch(p, d, full):
-    if d["carry"] != "kept":
+    if d.get("kind") in ("colwise", "transpose") or d["carry"] != "kept":
         return 0
     g = Graph(p)
     return d["B"] * len(g.crossing()) * full * 2
@@ -125,6 +138,8 @@ def stack(p, d):
     """explicit local arrays of the rendered loop body, estimated from the descriptor (no render): per pair of rows and column group one 256-byte array per
     float16 tile operand / sink, two in row order (the tile and its rows), 512 bytes per float32 pair widened (R19), the arrays of every loop held together
     (sum, no reuse: device STACK_PLAN); the peeled remainder copies add the arrays of every smaller bundle.  Legal iff <= device STACK_EXPLICIT_MAX."""
+    if d.get("kind") in ("colwise", "transpose"):                      # no local arrays: registers only
+        return 0
     g = Graph(p)
     at, n = g.passes()
     per = 0
@@ -133,6 +148,9 @@ def stack(p, d):
         for x in (*c["loads"], *c["stores"]):
             nm = x.split(":")[-1].rstrip(">")
             t = g.t.get(nm) if not x.startswith("<") else None
+            if d.get("direct") and t is not None and any(g.defs[o] == ("load", nm) for o in d["direct_outputs"]) and not any(
+                    x2 == ("load", nm) for v in c["evaluated"] if v not in d["direct_outputs"] for x2 in walk_tree(g, g.defs[v])):
+                continue                                               # R29: read only by pair stores -- no local array
             if x.startswith("<outbuf") or t is not None and t.fmt == "tile" and g.domain(nm) == "ij":
                 per += 512 if c["f32"] and d["pair32"] not in (None, 0) else 256 * (2 if d["order"][k] == "R" else 1)
     pairs = max(1, d["B"] // 2) * d["U"]
@@ -142,8 +160,19 @@ def stack(p, d):
     return total
 
 
+def walk_tree(g, e):
+    out = [e]
+    for k in g.kids(e):
+        out += walk_tree(g, k)
+    return out
+
+
 def canon(p, d):
     """S1: key without the choices that are irrelevant for this problem"""
+    if d.get("kind") == "transpose":
+        return TR.canon(p, d)
+    if d.get("kind") == "colwise":
+        return CW.canon(p, d)
     g = Graph(p)
     at, n = g.passes()
     f32_tile = any(derive.pass_content(g, k, d["carry"])["f32"] for k in range(n)) and any(g.t[x].fmt == "tile" and g.t[x].dtype == "float16" for x in g.t)
@@ -154,6 +183,12 @@ def canon(p, d):
     key.append(d["lanes"])
     key.append(d["rows_tail"] if even % d["B"] else "divides")
     key.append(d["cols"]["remainder_groups"])
+    if d.get("direct"):                                                # R29 (2026-12-21): only on the appended descriptors, the old keys unchanged
+        key.append("direct")
+    if d.get("rowsplit"):                                              # R34
+        key.append(("rowsplit",) + tuple(d["rowsplit"]))
+    if d.get("crow"):                                                  # R36 (2026-12-22): only on the appended twins, the old keys unchanged
+        key.append("crow")
     return tuple(map(str, key))
 
 

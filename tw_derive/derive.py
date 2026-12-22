@@ -17,6 +17,8 @@ sys.path.insert(0, str(HERE))
 import device_hexagon as D  # noqa: E402
 import facts as F           # noqa: E402
 import layout as LY         # noqa: E402
+import colwise as CW        # noqa: E402
+import transpose as TR      # noqa: E402
 from graph import Graph     # noqa: E402
 
 W = lambda dt: D.regs(dt) if dt else 1
@@ -29,6 +31,7 @@ def pass_content(g, k, carry):
     at, n = g.passes()
     cross = g.crossing()
     loads, consts, rowops, f32, prims = {}, set(), {}, False, set()
+    tri = []                                                            # R31: widths of the triangle masks evaluated in this loop
     evaluated = []
 
     def walk(e, width):
@@ -58,7 +61,9 @@ def pass_content(g, k, carry):
             return
         wt = g.typ(e)
         f32 |= wt == "float32"
-        if kind in ("exp2", "inv"):
+        if kind == "tri":
+            tri.append(wt)
+        if kind in ("exp2", "inv", "exp", "log"):
             prims.add(kind)
         for x in g.kids(e):
             if g.typ(x) == "float16" and wt == "float32" and x[0] != "const":
@@ -71,6 +76,7 @@ def pass_content(g, k, carry):
             evaluated.append(v)
             walk(g.defs[v], g.typ(v))
     accs = {r: e[0] for r, e in g.defs.items() if e[0] in F.MONOIDS and at[e[1][1]] == k}
+    acc_in = {r: g.typ(g.defs[r][1]) for r in accs}                     # width of what a reduction adds (2026-12-21: float32 row sums)
     stores = {o: g.t[o].dtype for o in g.outs if o in at and at[o] == k}
     if carry in ("kept", "outbuf"):
         stores.update({f"<{carry}:{v}>": D.SCRATCH_DTYPE for v in cross if at[v] == k})
@@ -87,8 +93,16 @@ def pass_content(g, k, carry):
         if r in accs:
             a = e[1][1]
             results[a] = max(results.get(a, 0), W(g.typ(a)))
-    return dict(evaluated=evaluated, loads=loads, consts=consts, rowops=rowops, accs=accs, stores=stores, results=results, f32=f32,
-                prims=sorted(prims))
+    out = dict(evaluated=evaluated, loads=loads, consts=consts, rowops=rowops, accs=accs, stores=stores, results=results, f32=f32,
+               prims=sorted(prims), acc_in=acc_in)
+    if tri:
+        out["tri"] = sorted(set(tri))
+    return out
+
+
+def acc_prim(c, r, kind):
+    """device entry of a reduction state: the float32 row sum has its own (2026-12-21); every other reduction the entry of its kind"""
+    return "sum_j:float32" if kind == "sum_j" and c.get("acc_in", {}).get(r) == "float32" else kind
 
 
 # ================================================================ register count (R7), with the registers held inside primitives
@@ -111,7 +125,8 @@ def need(g, e, exp, held=None):
     for x in ks:
         best = max(best, h + x)
         h += min(x, w) if x else 0
-    own = {"exp2": D.PRIM_REGS[f"exp2:{exp or 'any'}"]["temps"], "inv": D.PRIM_REGS["inv"]["temps"]}.get(k, 0)
+    own = {"exp2": D.PRIM_REGS[f"exp2:{exp or 'any'}"]["temps"], "inv": D.PRIM_REGS["inv"]["temps"], "exp": D.PRIM_REGS["exp"]["temps"],
+           "log": D.PRIM_REGS["log"]["temps"]}.get(k, 0)
     if w == 2 and any(g.typ(x) == "float16" for x in g.kids(e) if x[0] != "const"):
         own = max(own, D.PRIM_REGS["cast"]["temps"])
     return max(best, w, own)
@@ -137,23 +152,24 @@ def registers(g, c, B, U, lanes, exp, lay, consts_occupy=True):
         persist += per
     if lanes:
         persist += sum(W(g.t[x].dtype) for x in c["rowops"] if x in g.t and g.t[x].fmt == "vec")
-    persist += sum(B * D.PRIM_REGS[kind]["state"] for kind in c["accs"].values())
+    persist += sum(B * D.PRIM_REGS[acc_prim(c, r, kind)]["state"] for r, kind in c["accs"].items())
     keys = {const_key(v, w) for v, w in c["consts"]}
     for pr in c["prims"]:
         keys |= set(D.PRIM_REGS[f"exp2:{exp or 'any'}" if pr == "exp2" else pr]["consts"])
-    if any(kind == "sum_j" for kind in c["accs"].values()):
-        keys |= set(D.PRIM_REGS["sum_j"]["consts"])
+    for r, kind in c["accs"].items():
+        if kind == "sum_j":
+            keys |= set(D.PRIM_REGS[acc_prim(c, r, kind)]["consts"])
     consts = len(keys) if consts_occupy else 0
     # one unit: its loads, its evaluated trees, its results until the reduction / store, the reduction's transient registers
     Lu = sum(W(dt) for dt in c["loads"].values())
     held = {x.split(":")[-1].rstrip(">"): W(dt) for x, dt in c["loads"].items() if x.startswith("<")}
     arith = max([need(g, g.defs[v], exp, held) for v in c["evaluated"]] + [Lu, 0])
     Ru = sum(c["results"].values())
-    red = Ru + (D.PRIM_REGS["sum_j"]["temps"] if "sum_j" in c["accs"].values() else 0)
+    red = Ru + max([D.PRIM_REGS[acc_prim(c, r, kind)]["temps"] for r, kind in c["accs"].items() if kind == "sum_j"], default=0)
     unit = max(arith, red, Ru)
     n = B * U
     units = n * unit if D.INTERLEAVE_UNITS else (n - 1) * max(Lu, Ru) + unit
-    binding = any(D.PRIM_REGS[kind].get("format_lost_in_memory") for kind in c["accs"].values())
+    binding = any(D.PRIM_REGS[acc_prim(c, r, kind)].get("format_lost_in_memory") for r, kind in c["accs"].items())
     return persist + consts + units, dict(persist=persist, consts=consts, unit=unit, units=n, binding=binding)
 
 
@@ -172,6 +188,13 @@ def pass_layouts(g, c, jbits=6):
         fmts16.add(LY.native("row", "float16"))
     tensors = [x for x in io if not x.startswith("<")]
     out = []
+    if c.get("tri"):                                                 # R31: a lane-count mask reads the lane as the column -> the row layout only,
+        if c["f32"] or any(t not in D.LANE_KEEP_TYPES for t in c["tri"]):    # in a width the device keeps lanes of (device LANE_KEEP_TYPES)
+            return []
+        row = LY.native("row", "float16")
+        if all(LY.paths(natives[x], row, 1) if x in c["loads"] else LY.paths(row, natives[x], 1) for x in io):
+            out.append(("R", (), LY.name(row), row))
+        return out
     if not c["f32"]:
         for L in sorted(fmts16, key=LY.name):
             if not full(L):
@@ -243,7 +266,7 @@ def facts_of(g, p):
                     [LY.rows_per_register("vec", g.typ(v)) for v in g.defs if g.domain(v) == "i"])
     even = p["axes"]["i"][2]
     alloc = {"tile": D.TILE_ROWS, "diag": D.TILE_ROWS, "vec": D.VEC_ALLOC_ROWS}
-    whole_ok = all(g.t[o].pad_i in ("any", 0) and g.t[o].fmt in alloc for o in g.outs)
+    whole_ok = all(g.t[o].pad_i in ("any", "kept", 0) and g.t[o].fmt in alloc for o in g.outs)
     zero_rows = [g.t[o].param for o in g.outs if g.t[o].pad_i == 0]
     tile_any = any(g.t[o].pad_i == "any" and g.t[o].fmt in ("tile", "diag") for o in g.outs)      # rows behind the valid ones are read (R11)
     rows_reg = LY.rows_per_register("vec", "float16")                            # rows of one per-row register (2^(lane bits))
@@ -280,17 +303,26 @@ def facts_of(g, p):
                 end["narrow32"].append(dict(carry=cr, loop=k, layouts=[x[2] for x in lay32]))
         end["narrow32_ok"] = all(x["layouts"] for x in end["narrow32"]) and not any(g.defs[r][0] in F.MONOIDS for r in g.defs)
     # ---- R20 lanes
-    vecs = [x for x in g.t if g.t[x].fmt == "vec" and x not in g.defs and any(u == x and k == "bcast" for u, _, k in g.edges)]
+    vecs = [x for x in g.t if g.t[x].fmt == "vec" and x not in g.defs and g.t[x].index == ("i",) and any(u == x and k == "bcast" for u, _, k in g.edges)]
     lanes_opts = [0, 1] if not perrow and vecs else [0]
+    # R36 (2026-12-22 dev-gdn-p4): vec operands read at one constant row (index a number), not written by the block -> twin variants (const_row_variants)
+    crows = [x for x in g.t if g.t[x].fmt == "vec" and x not in g.defs and len(g.t[x].index) == 1 and re.fullmatch(r"\d+", g.t[x].index[0])
+             and g.t[x].param not in g.written and any(u == x and k == "bcast" for u, _, k in g.edges)]
     return dict(at=at, n=n, cross=cross, carries=carries, why=why, exp=exp, step=step, group=group, even=even, sizes=sizes,
                 zero_rows=zero_rows, valid=valid, full=full, mult=mult, compile_time=compile_time, static=static, groups=groups, end=end,
-                lanes=lanes_opts, vecs=vecs)
+                lanes=lanes_opts, vecs=vecs, crows=crows,
+                hrows=[x for x in g.t if g.t[x].fmt == "row" and x not in g.defs and g.t[x].index == () and g.t[x].param not in g.written]
+                if str(full) == "64" and valid == full else [])      # R36: row operands of one column group, the same row for every i
 
 
 # ================================================================ the whole space
 def derive_variants(p, consts_occupy=None):
     """descriptors of every derived variant (legal in every copy of the block, R18), with registers and what a renderer has to do.
     consts_occupy: None -> device default"""
+    if TR.applies(p):                                                            # a transposed view: a layout map (transpose.py, 2026-12-21)
+        return TR.derive_variants(p)
+    if CW.applies(p):                                                            # reductions / scans over i: the column-major loop (colwise.py, 2026-12-21)
+        return CW.derive_variants(p)
     co = D.CONSTS_OCCUPY if consts_occupy is None else consts_occupy
     copies = [Graph(p)]
     if copies[0].optional:
@@ -349,7 +381,95 @@ def derive_variants(p, consts_occupy=None):
                             regs_strict=strict, fits_strict=all(r <= D.NREGS for r, d in zip(strict, detail) if d["binding"]))
                 out.append(desc)
     assert not any(d["rows_tail"] == "remainder" for d in out)                   # see facts_of: the peeled remainder tail is not derived
+    out += pair_store_variants(copies, f0, out)                                   # R29 (2026-12-21 derive-allops3): appended, the others unchanged
+    out += const_row_variants(copies, f0, out)                                    # R36 (2026-12-22 dev-gdn-p4): appended, the others unchanged
     return out, copies, infos
+
+
+# ================================================================ R29 pair stores (2026-12-21 derive-allops3)
+def pair_adjacent(index, facts):
+    """is the index map of a row buffer such that rows r and r + 1 (r even) are ONE slice [a:a + 2] of the leading dimension D.PAIR_STORE_DIM, every other
+    leading index equal?  Proof by the form of each index expression (no evaluation): the pair dimension is i, i + c / c + i (c without i), or i % c with c
+    even; every other dimension has no i, or is i // c with c even (r and r + 1 have the same quotient when c is even and r is even).  c even: an even
+    literal or a compile-time fact divisible by 2 (problems facts)."""
+    even = lambda c: c.isdigit() and int(c) % 2 == 0 or facts.get(c, 1) % 2 == 0
+    has_i = lambda x: re.search(r"\bi\b", x) is not None
+    if not index or D.PAIR_STORE_DIM >= len(index):
+        return False
+    for k, x in enumerate(index):
+        x = x.replace(" ", "")
+        if k == D.PAIR_STORE_DIM:
+            m = re.fullmatch(r"i%(\w+)", x)
+            if not (x == "i" or m and even(m[1]) or re.fullmatch(r"i\+(.+)", x) and not has_i(x[2:]) or re.fullmatch(r"(.+)\+i", x) and not has_i(x[:-2])):
+                return False
+        elif has_i(x):
+            m = re.fullmatch(r"i//(\w+)", x)
+            if not (m and even(m[1])):
+                return False
+    return True
+
+
+def pair_store_outputs(g, p):
+    """outputs that are a plain copy of a tile operand in a format pair the device moves in one primitive (D.PAIR_STORES), with pair-adjacent rows"""
+    out = []
+    for o in g.outs:
+        e, t = g.defs[o], g.t[o]
+        if e[0] != "load" or g.domain(o) != "ij" or t.view or e[1] not in g.t:
+            continue
+        x = g.t[e[1]]
+        if x.view or (x.fmt, x.dtype, t.fmt, t.dtype) not in D.PAIR_STORES or not pair_adjacent(tuple(t.index), p["facts"]):
+            continue
+        out.append(o)
+    return out
+
+
+def pair_store_variants(copies, f, out):
+    """R29: a float32 row output that is a plain copy of a float16 tile operand, in a loop that widens the tile pair (path 'widen', R19): the pair is
+    moved by the device pair store straight into the two destination rows instead of widened into registers and stored row by row.  Legal: both rows
+    of the pair are valid (rows_tail 'divides', B even: no row of a pair behind the end), the loop is in row order, the destination rows are adjacent
+    (pair_adjacent), one copy of the block (no optional tensor)."""
+    if len(copies) != 1:
+        return []
+    g = copies[0]
+    outs = pair_store_outputs(g, g.p)
+    if not outs:
+        return []
+    srcs = {g.defs[o][1] for o in outs}
+    extra = []
+    for d in out:
+        loops = {f["at"][o] for o in outs}
+        if d["pair32"] != 1 or d["B"] % 2 or d["rows_tail"] != "divides" or any(d["order"][k] != "R" for k in loops):
+            continue
+        if not all(f"{x}:widen" in d["paths"] for x in srcs):
+            continue
+        extra.append(dict(d, direct=1, direct_outputs=sorted(outs), regs=list(d["regs"]), regs_strict=list(d["regs_strict"])))
+        rs = row_split(g, g.p, d)
+        if rs:
+            extra.append(dict(extra[-1], rowsplit=rs, regs=list(d["regs"]), regs_strict=list(d["regs_strict"])))
+    return extra
+
+
+def index_divisions(p):
+    """R34: the run-time divisions in the leading indices of the tensors of a bundle (i // n, i % n with n a run-time name, not a constant)"""
+    out = set()
+    for t in p["tensors"].values():
+        for x in t.index or ():
+            for m in re.finditer(r"(//|%)\s*([A-Za-z_]\w*)", x):
+                out.add(f"{m[1]} {m[2]}")
+    return sorted(out)
+
+
+def row_split(g, p, d):
+    """R34: the bundle loop over the rows i = a * n + b of a row axis 'A * n' as two loops (a over A, threads in turn; b over n / B), so that
+    i // n = a and i % n = b * B + r are loop values instead of run-time divisions.  Legal: the row extent is the product of two names, n has the fact
+    'multiple of m' with B | m (a bundle never crosses a multiple of n), no group / lanes, threads in turn.  Returns (A, n) or None."""
+    m = re.fullmatch(r"(\w+) \* (\w+)", p["axes"]["i"][0])
+    if not m or d["split"] != "turn" or d.get("lanes") or any(g.domain(o) == "i" for o in g.outs):
+        return None
+    A, n = m[1], m[2]
+    if p["facts"].get(n, 0) % d["B"] or not any(f"% {n}" in x or f"// {n}" in x for x in index_divisions(p)):
+        return None
+    return (A, n)
 
 
 def cols_of(f, U):
@@ -387,7 +507,38 @@ def rule_facts(g, p):
     return out
 
 
+def const_row_variants(copies, f0, ds):
+    """R36 (2026-12-22 dev-gdn-p4): the twin of every variant of a block outside a group that broadcasts a vec operand read at ONE CONSTANT ROW (e.g. the last
+    row 63 of a decay vector, the same value for every row): the value comes from a vector load of the 64-row register around that row and the broadcast of its
+    lane, both once before the row loop, instead of a scalar load and splat in every bundle.  Legal: the block does not write that buffer (the value is loop
+    invariant) and a vec buffer holds whole 64-row registers (device VEC_ALLOC_ROWS), so the load stays inside the buffer.  Why a variant at all: a scalar
+    read of operand memory stalls the scalar unit (device SCALAR_READ); the register form costs one vector load per call.  Registers: +1 (2 for float32) held
+    over the loop.  Every copy must have the same constant-row operands (an optional tensor's absent copy may lack one: then no twin).
+    Also (same twin): a ROW operand with no leading index (one row for every i, R13), not written by the block, in a block of ONE column group (64 columns):
+    its register is loaded once before the row loop instead of once per bundle.  Why: the store of every bundle may alias that load for the toolchain
+    (no restrict between the operand buffers), so the reload after each store serialises the iterations and the software pipeliner gives up (phone p6/p7
+    sessions of dev-gdn-p4-20261222: gdn_dc +186 us per call of the kernel; pipelined only with the load hoisted)."""
+    if not (f0.get("crows") or f0.get("hrows")) or f0["group"] or any(
+            (set(f.get("crows") or ()), set(f.get("hrows") or ())) != (set(f0["crows"]), set(f0["hrows"])) for f in [facts_of(g, g.p) for g in copies[1:]]):
+        return []
+    g = copies[0]
+    extra = sum(D.regs(g.t[x].dtype) for x in f0["crows"] + f0["hrows"])
+    out = []
+    for d in ds:
+        if d.get("kind"):
+            continue
+        n = dict(d, crow=1, regs=[r + extra for r in d["regs"]], regs_strict=[r + extra for r in d["regs_strict"]])
+        n["fits"] = all(r <= D.NREGS for r, dd in zip(n["regs"], d["reg_detail"]) if dd["binding"])
+        n["fits_strict"] = all(r <= D.NREGS for r, dd in zip(n["regs_strict"], d["reg_detail"]) if dd["binding"])
+        out.append(n)
+    return out
+
+
 def info_of(p):
+    if TR.applies(p):
+        return TR.info(p)
+    if CW.applies(p):
+        return CW.info(p)
     g = Graph(p)
     f = facts_of(g, p)
     return dict(passes=f["n"], at=f["at"], crossing=f["cross"], sccs=g.sccs(), types={v: g.typ(v) for v in g.defs}, step=f["step"],

@@ -30,6 +30,7 @@ FN V self_hvx_mul_f32(V a, V b) { F32 a.f[k] *= b.f[k]; return a; }
 FN V self_hvx_sub_f32(V a, V b) { F32 a.f[k] -= b.f[k]; return a; }
 FN V self_hvx_max_f16(V a, V b) { H64 if (b.h[k] > a.h[k] || a.h[k] != a.h[k]) a.h[k] = b.h[k]; return a; }
 FN V self_hvx_select_gt_f16(V v, V m, V t, unsigned n, V f) { H64 if (!(k < (int)n && m.h[k] > t.h[k])) v.u[k] = f.u[k]; return v; }
+FN V self_hvx_select_gt_f32(V yes, V a, V b, V no) { F32 if (!(a.f[k] > b.f[k])) yes.w[k] = no.w[k]; return yes; }   /* 2026-12-21: as hvx_vector_impl.h vmux(vcmp_gt sf) */
 FN V self_hvx_keep_f16(V v, unsigned n, V f) { H64 if (k >= (int)n) v.u[k] = f.u[k]; return v; }
 FN W self_hvx_zip_f16(V a, V b) { W r; F32 { r.lo.u[2*k] = a.u[k]; r.lo.u[2*k+1] = b.u[k]; r.hi.u[2*k] = a.u[32+k]; r.hi.u[2*k+1] = b.u[32+k]; } return r; }
 FN W self_hvx_unzip_f16(V a, V b) { W r; F32 { r.lo.u[k] = a.u[2*k]; r.lo.u[32+k] = b.u[2*k]; r.hi.u[k] = a.u[2*k+1]; r.hi.u[32+k] = b.u[2*k+1]; } return r; }
@@ -68,6 +69,22 @@ FN V self_hvx_replicate_f32(V v, unsigned l) { return self_hvx_splat_f32(v.f[l &
 FN V self_hvx_reduce_max_f16(V a) { _Float16 m = a.h[0]; H64 if (a.h[k] > m) m = a.h[k]; H64 a.h[k] = m; return a; }
 FN V self_hvx_sum_accumulate_f16(V s, V v) { return self_hvx_lane_sum_add_qf32(s, v); }
 FN V self_hvx_sum_finish_f32(V a) { float m = 0; F32 m += a.f[k]; return self_hvx_splat_f32(m); }
+/* added 2026-12-21 derive-allops2 for tileweave/tw_gen: float32 reductions and the float32 exp / log of the block language (hvx_vector_impl.h,
+   hvx_math_ext.h).  The reduce trees rotate and add as the device code does (IEEE float adds); exp / log are libm in double, rounded once
+   (the device polynomials differ by a few ulp: a stand-in, as for exp2) */
+FN V self_hvx_ror_f32_(V v, unsigned bytes) { V r; for (int k = 0; k < 128; ++k) r.b[k] = v.b[(k + bytes) & 127]; return r; }
+FN V self_hvx_reduce_sum_f32(V v) { for (unsigned b = 64; b >= 4; b >>= 1) v = self_hvx_add_f32(v, self_hvx_ror_f32_(v, b)); return v; }
+FN V self_hvx_reduce_sum_f32_ascending(V v) { for (unsigned b = 4; b < 128; b <<= 1) v = self_hvx_add_f32(v, self_hvx_ror_f32_(v, b)); return v; }
+FN V self_hvx_add_f32_qf32_round(V a, V b) { return self_hvx_add_f32(a, b); }
+FN V self_hvx_materialize_f32(V v) { return v; }
+FN V self_hvx_max_f32(V a, V b) { F32 if (b.f[k] > a.f[k] || a.f[k] != a.f[k]) a.f[k] = b.f[k]; return a; }
+FN V self_hvx_min_f32(V a, V b) { F32 if (b.f[k] < a.f[k] || a.f[k] != a.f[k]) a.f[k] = b.f[k]; return a; }
+FN V self_hvx_neg_f32(V a) { F32 a.f[k] = -a.f[k]; return a; }
+FN V self_hvx_abs_f32(V a) { F32 a.f[k] = fabsf(a.f[k]); return a; }
+FN V self_hvx_keep_f32(V v, unsigned n, V f) { F32 if (k >= (int)n) v.w[k] = f.w[k]; return v; }
+FN V self_hvx_exp_f32(V v) { F32 v.f[k] = (float)exp((double)v.f[k]); return v; }
+FN V self_hvx_exp_flush_f32(V v, int l) { v = self_hvx_exp_f32(v); F32 if (v.f[k] < ldexpf(1.0f, l)) v.f[k] = 0.0f; return v; }
+FN V self_hvx_log_f32(V v) { F32 v.f[k] = (float)log((double)v.f[k]); return v; }
 #undef FN
 #undef V
 #undef W

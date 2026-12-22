@@ -85,3 +85,34 @@ def commute_ok(ops):
     """element-by-element ops commute with a fixed permutation: true for every op given here (maps); a reduction commutes only with a
     permutation that does not mix its rows, i.e. keeps the i bits apart from the reduced j bits -- every layout here keeps i bits as bits"""
     return all(o in F.MAPS for o in ops)
+
+
+# ---------------------------------------------------------------- transposes as maps of address bits (2026-12-21 derive-allops2)
+def block_address(fmt, view=None, unit=5):
+    """address bits (lowest first) of the 2^unit x 2^unit elements of one block in a format, as index bits ('i', k) / ('j', k) of the BLOCK; view 'T':
+    the buffer holds the transpose (block element (i, j) at buffer (j, i)).  row: the column bits fastest, then the rows; tile (device FORMAT_LANES16):
+    the lane bits of the format (row bit 0, then the column bits), then the remaining row bits"""
+    lanes16 = D.FORMAT_LANES16[fmt]
+    if fmt == "row":
+        bits = [("j", k) for k in range(unit)] + [("i", k) for k in range(unit)]
+    else:
+        lanes = [b for b in lanes16 if b[1] < unit]
+        bits = lanes + [("i", k) for k in range(unit) if ("i", k) not in lanes]
+    if view == "T":
+        bits = [("j" if a == "i" else "i", k) for a, k in bits]
+    return tuple(bits)
+
+
+def address_map(src, dst):
+    """F2 map (a permutation of address bits) that takes the address of a block element in src to its address in dst: dst position of every src bit"""
+    assert sorted(src) == sorted(dst), "not the same index bits"
+    return tuple(dst.index(b) for b in src)
+
+
+def swaps_axes(src, dst):
+    """(ok, map): the source's buffer-row bits (the high half of a row buffer's address) are block column bits and the destination's block row bits
+    come from the source's buffer-column bits, i.e. the F2 map exchanges the roles of rows and columns (a transpose up to the formats' own orders)"""
+    m = address_map(src, dst)
+    unit = len(src) // 2
+    ok = all(src[k][0] == "j" for k in range(unit, 2 * unit)) and all(src[k][0] == "i" for k in range(unit))
+    return ok, m

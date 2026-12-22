@@ -17,6 +17,19 @@ import layout as LY
 is16 = lambda x: math.isinf(x) or struct.unpack("<e", struct.pack("<e", x))[0] == x
 
 
+def tri_cond(c):
+    """R31 (2026-12-21 derive-allops3): the condition i + k > j of a lower-triangle mask (k a non-negative integer), else None"""
+    if not (len(c.ops) == 1 and isinstance(c.comparators[0], ast.Name) and c.comparators[0].id == "j"):
+        return None
+    a = c.left
+    if isinstance(a, ast.Name) and a.id == "i":
+        return 0
+    if isinstance(a, ast.BinOp) and isinstance(a.op, ast.Add) and isinstance(a.left, ast.Name) and a.left.id == "i" and isinstance(a.right, ast.Constant) \
+            and isinstance(a.right.value, int) and a.right.value >= 0:
+        return a.right.value
+    return None
+
+
 class Graph:
     OPS = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div"}
 
@@ -84,6 +97,8 @@ class Graph:
                 return ("const", s.p["consts"][n.id])
             return ("ref", n.id) if n.id in s.defs else ("load", n.id)
         f = n.func.id
+        if f == "rsqrt":                                               # 2026-12-22 qwen35-ops-a: the device form of rsqrt (device RSQRT_FORM, float32)
+            return s.expr0(ast.parse(D.RSQRT_FORM.format(ast.unparse(n.args[0])), mode="eval").body)
         if f in ("max_j", "sum_j"):
             arg = s.expr(n.args[0])
             if arg[0] != "ref":
@@ -96,12 +111,21 @@ class Graph:
             return ("ref", rn)
         if f == "where":
             c = n.args[0]
+            k = tri_cond(c)
+            if k is not None:                                          # R31 (2026-12-21 derive-allops3): lower-triangle mask, depends on the column
+                return ("tri", k, s.expr(n.args[1]), s.expr(n.args[2]))
             return ("where", s.expr(c.left), s.expr(c.comparators[0]), s.expr(n.args[1]), s.expr(n.args[2]))
         return (f, *(s.expr(a) for a in n.args))
 
     @staticmethod
     def kids(e):
         return [k for k in e[1:] if isinstance(k, tuple)]
+
+    def leaves_kinds(s, e):
+        out = {e[0]}
+        for k in s.kids(e):
+            out |= s.leaves_kinds(k)
+        return out
 
     def leaves(s, e, kind):
         out = {e[1]} if e[0] == kind else set()
@@ -117,6 +141,8 @@ class Graph:
         e = s.defs[name]
         if e[0] in ("max_j", "sum_j"):
             return "i"
+        if "tri" in s.leaves_kinds(e):                                  # R31: a triangle mask reads the column index
+            return "ij"
         refs = s.leaves(e, "ref") | s.leaves(e, "load")
         return "ij" if any(s.domain(r) == "ij" for r in refs) else "i"
 
@@ -237,9 +263,17 @@ class Graph:
         if k in ("ref", "load"):
             return s.typ(n[1])
         if k == "sum_j":
+            assert s.typ(n[1]) in D.SUM_IN_TYPES, f"sum_j of {s.typ(n[1])} values: no row-sum primitive for that width on the device"
             return D.SUM_ACC
         if k in ("inv", "div"):
             return D.INV_TYPE
+        if k in ("exp", "log"):                                        # 2026-12-21: natural exp / log exist in one width (device layer); a float16 operand is widened
+            assert (D.EXP_TYPES if k == "exp" else D.LOG_TYPES) == ("float32",)
+            return "float32"
+        if k == "half":                                                # 2026-12-21: rounding to float16 written in the equations (device narrow primitive)
+            return "float16"
+        if k == "wide":                                                # 2026-12-21 derive-allops3: exact widening to float32 written in the equations (R30)
+            return "float32"
         ts = [s.typ(x) for x in s.kids(n)]
         if k == "exp2":
             assert ts[0] in D.EXP2_TYPES
@@ -268,7 +302,9 @@ class Graph:
     # ---------------------------------------------------------------- R8: order facts (difference bounds a <= b) and intervals
     def le_facts(s):
         """a <= b at every (i, j): max(.., a, ..) >= a; max_j(a) >= a; a value equal to one of these"""
-        facts = set()
+        # premise of the caller (2026-12-21): p["order"] = ((a, b), ..): input a <= input b at every (i, j) the block reads -- stated by the
+        # caller like the disjoint-buffer premise of R24 and checked by the host test with inputs that satisfy it; absent -> no fact
+        facts = {(("load", a), ("load", b)) for a, b in s.p.get("order", ())}
         for v, e in s.defs.items():
             if e[0] == "max":
                 facts |= {(x, ("ref", v)) for x in s.kids(e)}
@@ -311,6 +347,10 @@ class Graph:
             return (2 ** r[0][0] if r[0][0] > -1e9 else 0.0, 2 ** min(r[0][1], 1e3))
         if k == "where":
             return (min(r[2][0], r[3][0]), max(r[2][1], r[3][1]))
+        if k == "min":
+            return (min(x[0] for x in r), min(x[1] for x in r))
+        if k == "tri":
+            return (min(r[0][0], r[1][0]), max(r[0][1], r[1][1]))
         return (-math.inf, math.inf)
 
     def exps(s):
@@ -342,6 +382,8 @@ class Graph:
         a = [s.evaluate(x, env) for x in s.kids(e)]
         if k == "where":
             return a[2] if a[2] == a[3] else None
+        if k == "tri":
+            return a[0] if a[0] == a[1] else None
         if None in a:
             return None
         if "row" in a:                                                 # one finite unknown operand
@@ -359,6 +401,8 @@ class Graph:
             return a[0] * a[1]
         if k == "max":
             return max(a)
+        if k == "min":
+            return min(a)
         if k == "exp2":
             return 0.0 if a[0] == -math.inf else 2 ** a[0]
         return None
