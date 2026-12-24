@@ -20,12 +20,15 @@ import numpy as np
 
 import colwise as CW
 import transpose as TR
+import nest as NE
+import rowvec as RV
 import derive
 import device_hexagon as D
 import layout as LY
 from graph import Graph
 
 W = lambda dt: D.regs(dt) if dt else 1
+NEW = {"nest": NE, "rowvec": RV}                                       # 2026-12-22 derive-highlevel: kinds with their own features / key
 FEATS = ("ops", "latency", "iter", "bundle", "spill", "scalar_row", "lane_row", "fixed")
 
 
@@ -45,6 +48,8 @@ def tree_ops(g, e, exp, seen):
         seen.add(e[1])
         return tree_ops(g, g.defs[e[1]], exp, seen)
     kids = [tree_ops(g, x, exp, seen) for x in g.kids(e)]
+    if k == "mulw":                                                # R47: one instruction, it also adds
+        return 1 + sum(o for o, _ in kids), 1 + max([d for _, d in kids] + [0])
     own = W(g.typ(e)) * (prim_cost(k, exp) if k in ("exp2", "inv", "exp", "log") else 1)
     if W(g.typ(e)) == 2 and any(g.typ(x) == "float16" for x in g.kids(e) if x[0] != "const"):
         own += 1                                                   # the widening of a float16 operand
@@ -76,7 +81,7 @@ def loop_features(g, c, d, k, exp):
         o, dd = tree_ops(g, g.defs[v], exp, seen)
         ops += o
         depth = max(depth, dd)
-    ops += sum(W(g.typ(r)) + (1 if kind == "sum_j" else 0) for r, kind in c["accs"].items())
+    ops += sum(W(g.typ(r)) + (1 if kind == "sum_j" else 0) for r, kind in c["accs"].items() if c["acc_in"].get(r) != "mulw")
     ops += len(c["rowops"]) * (1 if order == "R" else 0.5)
     return ops, depth
 
@@ -84,6 +89,8 @@ def loop_features(g, c, d, k, exp):
 def features(p, d, shape, threads=6):
     """feature vector of descriptor d at shape (rows, valid columns, full columns) for the BUSIEST of `threads` threads (items: groups of 64 rows when the block
     writes per-row values, else bundles; R4/R5); copies (R18): the first (present) copy"""
+    if d.get("kind") in NEW:
+        return NEW[d["kind"]].features(p, d, shape, threads)
     if d.get("kind") == "transpose":
         return TR.features(p, d, shape, threads)
     if d.get("kind") == "colwise":
@@ -128,7 +135,7 @@ def features(p, d, shape, threads=6):
 
 
 def scratch(p, d, full):
-    if d.get("kind") in ("colwise", "transpose") or d["carry"] != "kept":
+    if d.get("kind") in ("colwise", "transpose", *NEW) or d["carry"] != "kept":
         return 0
     g = Graph(p)
     return d["B"] * len(g.crossing()) * full * 2
@@ -138,7 +145,10 @@ def stack(p, d):
     """explicit local arrays of the rendered loop body, estimated from the descriptor (no render): per pair of rows and column group one 256-byte array per
     float16 tile operand / sink, two in row order (the tile and its rows), 512 bytes per float32 pair widened (R19), the arrays of every loop held together
     (sum, no reuse: device STACK_PLAN); the peeled remainder copies add the arrays of every smaller bundle.  Legal iff <= device STACK_EXPLICIT_MAX."""
-    if d.get("kind") in ("colwise", "transpose"):                      # no local arrays: registers only
+    if d.get("kind") == "nest":
+        import gen_nest
+        return gen_nest.stack(p, d)
+    if d.get("kind") in ("colwise", "transpose", "rowvec"):            # no local arrays: registers only
         return 0
     g = Graph(p)
     at, n = g.passes()
@@ -169,6 +179,8 @@ def walk_tree(g, e):
 
 def canon(p, d):
     """S1: key without the choices that are irrelevant for this problem"""
+    if d.get("kind") in NEW:
+        return NEW[d["kind"]].canon(p, d)
     if d.get("kind") == "transpose":
         return TR.canon(p, d)
     if d.get("kind") == "colwise":
@@ -189,6 +201,8 @@ def canon(p, d):
         key.append(("rowsplit",) + tuple(d["rowsplit"]))
     if d.get("crow"):                                                  # R36 (2026-12-22): only on the appended twins, the old keys unchanged
         key.append("crow")
+    if d.get("wide"):                                                  # R50
+        key.append("wide")
     return tuple(map(str, key))
 
 
@@ -199,14 +213,31 @@ def dedup(p, ds):
     return list(out.values())
 
 
+def nnls(A, y):
+    """min |A x - y|, x >= 0 (Lawson-Hanson)"""
+    A, y = np.asarray(A, float), np.asarray(y, float)
+    n, P, x = A.shape[1], np.zeros(A.shape[1], bool), np.zeros(A.shape[1])
+    for _ in range(10 * n):
+        w = A.T @ (y - A @ x)
+        if P.all() or w[~P].max() < 1e-9:
+            break
+        P[np.argmax(np.where(P, -np.inf, w))] = True
+        while True:
+            s = np.zeros(n)
+            s[P] = np.linalg.lstsq(A[:, P], y, rcond=None)[0]
+            if s[P].min() > 0:
+                x = s
+                break
+            q = P & (s <= 0)
+            x = x + (x[q] / (x[q] - s[q])).min() * (s - x)
+            P &= x > 1e-12
+    return x
+
+
 def fit(X, y):
-    """relative NNLS (as tw_gen price.py)"""
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tw_gen"))
-    import price
+    """weights w >= 0 with X w ~ y, relative errors"""
     X, y = np.asarray(X, float), np.asarray(y, float)
-    w = price.nnls(X / y[:, None], np.ones(len(y)))
+    w = nnls(X / y[:, None], np.ones(len(y)))
     return w, float(np.abs(X @ w / y - 1).max())
 
 

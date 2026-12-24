@@ -1,1 +1,0 @@
-{"workers": {"name": "workers", "value": 6}, "tiles": {"hb": {"size": 6}, "c": {"size": 64}}, "tensors": {"T": {"dtype": "float32", "shape": ["n", "width"]}}}

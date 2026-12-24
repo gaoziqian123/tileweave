@@ -1,9 +1,0 @@
-#!/bin/bash
-# dry-run stub for adb: device root = $MOCK/dev; cal_run and the clock sampler are replaced by mockdev.py
-shift 2; D=$MOCK/dev; mkdir -p $D; m(){ echo "${1//\/data\/local\/tmp/$D}"; }
-case $1 in
-get-state) echo device;;
-push) cp "$2" "$(m "$3")" && echo "1 file pushed";;
-exec-out) shift; eval "$(m "$*")";;
-shell) c=$(m "$2"); c=${c//.\/cal_run/mockdev.py cal_run}; c=${c/#sh /mockcpwith }; PATH=$MOCKBIN/dev:$PATH bash -c "$c";;
-*) echo "mock adb: $*" >&2; exit 1;; esac

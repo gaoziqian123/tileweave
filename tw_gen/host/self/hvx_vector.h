@@ -85,6 +85,13 @@ FN V self_hvx_keep_f32(V v, unsigned n, V f) { F32 if (k >= (int)n) v.w[k] = f.w
 FN V self_hvx_exp_f32(V v) { F32 v.f[k] = (float)exp((double)v.f[k]); return v; }
 FN V self_hvx_exp_flush_f32(V v, int l) { v = self_hvx_exp_f32(v); F32 if (v.f[k] < ldexpf(1.0f, l)) v.f[k] = 0.0f; return v; }
 FN V self_hvx_log_f32(V v) { F32 v.f[k] = (float)log((double)v.f[k]); return v; }
+/* added 2026-12-22 derive-highlevel for tileweave/tw_gen: lane shift, 4-way float32 lane sum, float32 rows -> float16 tile register */
+FN V self_hvx_align_bytes(V high, V low, unsigned n) { V r; for (int k = 0; k < 128; ++k) r.b[k] = k < (int)n ? low.b[128 - n + k] : high.b[k - n]; return r; }
+FN V self_hvx_reduce_sum_f32x4(V a, V b, V c, V d) { V r, *p[4] = {&a, &b, &c, &d}; for (int j = 0; j < 4; ++j) { V s = self_hvx_reduce_sum_f32_ascending(*p[j]); for (int k = j; k < 32; k += 4) r.f[k] = s.f[0]; } return r; }
+FN V self_hvx_convert_f32_f16_zip(V a, V b) { V r; F32 { r.h[2*k] = (_Float16)a.f[k]; r.h[2*k+1] = (_Float16)b.f[k]; } return r; }
+/* the plain form of the rule lane_sum (switched off): 32 partial sums, each value pair added first (library/self/include/self/hvx_lane_sum.h) */
+FN V self_hvx_lane_sum_add_plain(V s, V v) { F32 s.f[k] += (float)v.h[2*k] + (float)v.h[2*k+1]; return s; }
+FN V self_hvx_lane_sum_x4_plain(V a, V b, V c, V d) { return self_hvx_reduce_sum_f32x4(a, b, c, d); }
 #undef FN
 #undef V
 #undef W

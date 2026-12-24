@@ -1,8 +1,0 @@
-[
- {"id": "layout_q", "op": "map", "formula": "a", "in": ["row.f16"], "out": ["tile.f16"], "use": "lhs", "reorder": "yes"},
- {"id": "layout_k", "op": "map", "formula": "a", "in": ["row.f16"], "out": ["tile.f16"], "use": "rhs_t", "reorder": "no"},
- {"id": "layout_v", "op": "map", "formula": "a", "in": ["row.f16"], "out": ["tile.f16"], "use": "rhs", "reorder": "no"},
- {"id": "softmax_nomask", "op": "softmax_online", "formula": "a", "in": ["tile.f16", "vec.f32", "vec.f32"], "out": ["tile.f16", "diag.f16", "vec.f32", "vec.f32"], "use": "none", "reorder": "no"},
- {"id": "invert_sums", "op": "map", "formula": "1/a", "in": ["vec.f32"], "out": ["diag.f16"], "use": "none", "reorder": "no"},
- {"id": "convert_out", "op": "map", "formula": "a", "in": ["tile.f16"], "out": ["row.f32"], "use": "none", "reorder": "yes"}
-]

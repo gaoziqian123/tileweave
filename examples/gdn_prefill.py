@@ -1,32 +1,32 @@
 # GDN prefill (gated delta rule) in chunks of 64 tokens, per value head: delta = (I + L)^-1 beta (v - k S) with the decays of the chunk,
 # o = (q S + the masked, decayed q k^T delta) / sqrt(128), S = lam_63 S + (decayed k)^T delta.  The state S of a head is carried from
-# chunk to chunk (prev).
+# chunk to chunk (prev).  A Vec is a column, one value per row i: b * x scales row i of x by b[i].
 from __future__ import annotations
 
-from lang import Row, Tile, Vec, block, cols, const, f16, f32, matrix, rows, transfer, vector  # noqa: F401
-from serial_lang import chunks, heads, kernel, prev  # noqa: F401
+from lang import Row, Tile, Vec, block, cols, f16, f32, matrix, rows, scalar, transfer, vector  # noqa: F401
+from serial_lang import each, kernel, prev, steps  # noqa: F401
 
 
 # ---------------------------------------------------------------- the serial program
 @kernel
 def gdn_prefill(Q, K, V, gates, betas, S0, S1, output):
-    for h in heads(32):
+    for h in each(32):
         qr, kr = fetch_state(S0)
         sr, state = p_state_pack(qr, kr)
-        for c in chunks(tokens, 64):
+        for c in steps(tokens, 64):
             graw, braw = fetch_gb(gates, betas)
             qr, kr, vr = fetch_qkv(Q, K, V)
             gv, beta, scan, gamma, lam, lamh, k, kp, kc, ktw = p1a(graw, braw, kr)
-            kk = hmx_kk(k, ktw)
+            kk = mul_kkt(k, ktw)
             q, qp, decay_a = p1b(gamma, lamh, qr)
-            vi, qk, oi = hmx_h1(kp, prev(state), q, ktw, qp)
-            l10, inv, neg = p2(kk, decay_a, beta)
+            vi, qk, oi = mul_state(kp, prev(state), q, ktw, qp)
+            l, inv, neg = p2(kk, decay_a, beta)
             vp, a = p3(vr, vi, beta, qk, decay_a)
-            prod, inv, delta, oa, oi = hmx_h2(l10, inv, neg, vp, a, qp, prev(state), oi)
+            prod, inv, delta, oa, oi = solve_delta(l, inv, neg, vp, a, qp, prev(state), oi)
             dt = p4(decay_a, delta)
             out = p5(oi, oa)
             output = store_out(out)
-            su = hmx_h3(dt, kc)
+            su = mul_update(dt, kc)
             sr, state = p6(lam, su, prev(sr))
         S1 = store_state(sr)
 
@@ -43,6 +43,27 @@ def p_state_pack(qr, kr):
     state = tr_rt16(s16)
 
 
+# the rows of S0, and the same rounded to float16
+i = rows(32)
+j = cols(128)
+
+
+@block
+def gdn_sp(x: Row[f32]):
+    y = x                       >> Row[f32]
+    h = x                       >> Row[f16]
+
+
+# transpose of float16 rows, as tiles
+i = rows("C")
+j = cols("R")
+
+
+@block
+def tr_rt16(x: Row[f16].T):
+    y = x                       >> Tile[f16]
+
+
 @transfer
 def fetch_gb(gates, betas):
     graw, braw = gates[c, h], betas[c, h]          # one copy for all heads of the group
@@ -55,17 +76,44 @@ def fetch_qkv(Q, K, V):
 
 @vector
 def p1a(graw, braw, kr):
-    gv, beta = graw, braw
-    scan = cumsum(gv)
-    gamma = half(scan)
-    lam = exp(min(max(scan, -20), 0))
-    lamh = half(lam)
+    gv, beta = gdn_col(graw), gdn_col(braw)        # the column of head h
+    scan, gamma, lam, lamh = gdn_scan(gv)
     k, kp, k16, kc = gdn_pk(kr, lamh)              # k, lam k as tiles, k as float16 rows and as column tiles
     ktw = tr_rt16(k16)                             # k^T
 
 
+i = rows(64)
+h = scalar()
+
+
+@block
+def gdn_col(x: Vec[f32, i, h]):
+    y = x                       >> Vec[f32]
+
+
+# scan_i = g_0 + .. + g_i,  lam = e^clamp(scan, -20, 0)
+@block
+def gdn_scan(g: Vec[f32]):
+    scan  = cumsum_i(g)         >> Vec[f32]
+    gamma = scan                >> Vec[f16]
+    lam   = exp(max(min(scan, 0), -20)) >> Vec[f32]
+    lamh  = lam                 >> Vec[f16]
+
+
+# k in float16: tiles, tiles of lam k, rows, column-order tiles
+j = cols(128)
+
+
+@block
+def gdn_pk(x: Row[f32], l: Vec[f16]):
+    t  = x                      >> Tile[f16]
+    tp = x * l                  >> Tile[f16]
+    r  = x                      >> Row[f16]
+    c  = x                      >> Tile[f16]
+
+
 @matrix
-def hmx_kk(k, ktw):
+def mul_kkt(k, ktw):
     kk = k @ ktw
 
 
@@ -75,19 +123,59 @@ def p1b(gamma, lamh, qr):
     decay_a = gdn_dc(gamma, gamma)
 
 
+@block
+def gdn_pq(x: Row[f32], l: Vec[f16]):
+    t  = x                      >> Tile[f16]
+    tp = x * l                  >> Tile[f16]
+
+
+# decay_ij = 2^clamp((gamma_i - gamma_j) log2 e, -20 log2 e, 0) below the diagonal, 1 on it, 0 above
+j = cols(64)
+
+
+@block
+def gdn_dc(gi: Vec[f16], gj: Row[f16, None]):
+    e = exp2(max(min((gi - gj) * log2e, 0), -20 * log2e))
+    d = where(i + 1 > j, where(i > j, e, 1), 0) >> Row[f16]
+
+
 @matrix
-def hmx_h1(kp, state, q, ktw, qp):
+def mul_state(kp, state, q, ktw, qp):
     vi = kp @ state
     qk = q @ ktw
     oi[:, 0:32] = qp @ state[:, 0:32]
 
 
 @vector
-def p2(kk, decay_a, beta):
-    L = tril(beta * kk * decay_a, -1)
-    inv = inverse(eye(64) + L)                     # the two diagonal 32 x 32 blocks here, the block below them in hmx_h2
-    l10 = L[32:64, 0:32]
-    neg = -inv[32:64, 32:64]
+def p2(kk, decay_a, beta):                         # (I + L)^-1 in 32 x 32 pieces: the two diagonal ones here, the lower left one in solve_delta
+    l = gdn_l(kk, decay_a, beta)
+    inv = zeros(64, 64)
+    inv[0:32, 0:32] = gdn_inv(l[0:32, 0:32])
+    inv[32:64, 32:64] = gdn_inv(l[32:64, 32:64])
+    neg = neg_tile(inv[32:64, 32:64])
+
+
+i = rows(64)
+j = cols(64)
+
+
+@block
+def gdn_l(kk: Tile[f16], d: Row[f16], b: Vec[f32]):
+    y = kk * d * f16(b)         >> Tile[f16]
+
+
+i = rows(32)
+j = cols(32)
+
+
+@block
+def gdn_inv(l: Tile[f16]):
+    X = inverse(I + tril(l, -1)) >> Tile[f16]
+
+
+@block
+def neg_tile(x: Tile[f16]):
+    y = -x                      >> Tile[f16]
 
 
 @vector
@@ -96,9 +184,26 @@ def p3(vr, vi, beta, qk, decay_a):
     a = gdn_decay(qk, decay_a)
 
 
+i = rows()
+j = cols(128)
+
+
+@block
+def gdn_gate(v: Row[f32], u: Tile[f16], b: Vec[f32]):
+    y = b * (v - u)             >> Tile[f16]
+
+
+j = cols(64)
+
+
+@block
+def gdn_decay(x: Tile[f16], d: Row[f16]):
+    y = x * d                   >> Tile[f16]
+
+
 @matrix
-def hmx_h2(l10, inv, neg, vp, a, qp, state, oi):
-    prod = l10 @ inv[0:32, 0:32]
+def solve_delta(l, inv, neg, vp, a, qp, state, oi):
+    prod = l[32:64, 0:32] @ inv[0:32, 0:32]
     inv[32:64, 0:32] = neg @ prod
     delta = inv @ vp
     oa = a @ delta
@@ -110,9 +215,27 @@ def p4(decay_a, delta):
     dt = tr_rt16(gdn_d4(delta, decay_a[63]))
 
 
+# 0 where the decay underflowed to 0, for any delta
+i = rows(64)
+j = cols(64)
+
+
+@block
+def gdn_d4(x: Tile[f16], d: Vec[f16]):
+    y = where(d > 0, x * d, 0)  >> Row[f16]
+
+
 @vector
 def p5(oi, oa):
     out = gdn_o5(oi, oa)
+
+
+j = cols(128)
+
+
+@block
+def gdn_o5(a: Tile[f16], c: Tile[f16]):
+    y = (f32(a) + f32(c)) * (1 / sqrt(128)) >> Row[f32]
 
 
 @transfer
@@ -121,7 +244,7 @@ def store_out(out):
 
 
 @matrix
-def hmx_h3(dt, kc):
+def mul_update(dt, kc):
     su = dt @ kc
 
 
@@ -131,104 +254,16 @@ def p6(lam, su, sr):
     state = tr_rt16(s16)                           # the state tiles of the next chunk
 
 
-@transfer
-def store_state(sr):
-    S1[h] = sr
-
-
-# p3: v' = beta (v - k S) and the decayed q k^T
-i = rows()
+i = rows(32)
 j = cols(128)
 
 
-@block(names=dict(u="ks", b="beta", y="vp"))
-def gdn_gate(v: Row[f32], u: Tile[f16], b: Vec[f32]):
-    y = b * (v - u) >> Tile[f16]
-
-
-j = cols(64)
-
-
-@block(names=dict(x="qk", d="decay", y="a"))
-def gdn_decay(x: Tile[f16], d: Row[f16]):
-    y = x * d >> Tile[f16]
-
-
-# p5: o = (o_inter + o_intra) / sqrt(128), the two float16 tiles added in float32
-i = rows("64", multiple=64)
-j = cols(128)
-s = const(0.08838834764831845)
-
-
-@block(names=dict(a="oi", c="oa", y="out"))
-def gdn_o5(a: Tile[f16], c: Tile[f16]):
-    y = (wide(a) + wide(c)) * s >> Row[f32]
-
-
-# p4: dt rows = delta * d_i, d = row 63 of the decay matrix, 0 where d is 0 (an underflowed decay gives +0 for any delta)
-j = cols(64)
-
-
-@block(names=dict(x="delta", d="dl", y="h"))
-def gdn_d4(x: Tile[f16], d: Vec[f16]):
-    y = where(d > 0, x * d, 0) >> Row[f16]
-
-
-# p1a: float32 rows of k -> float16 tiles, scaled tiles (row scale lamh_i), float16 rows, column-order tiles
-j = cols(128)
-
-
-@block(names=dict(x="src", l="lamh", t="tiles", tp="scaled", r="rows16", c="ctiles"), order="x t tp r l c")
-def gdn_pk(x: Row[f32], l: Vec[f16]):
-    t  = x                      >> Tile[f16].pad(rows=None)
-    tp = x * l                  >> Tile[f16].pad(rows=None)
-    r  = x                      >> Row[f16]
-    c  = x                      >> Tile[f16].pad(rows=None)
-
-
-# p1b: the same for q, tiles and scaled tiles only
-@block(names=dict(x="src", l="lamh", t="tiles", tp="scaled"), order="x t tp l")
-def gdn_pq(x: Row[f32], l: Vec[f16]):
-    t  = x                      >> Tile[f16].pad(rows=None)
-    tp = x * l                  >> Tile[f16].pad(rows=None)
-
-
-# p1b: the decay matrix, rows t, columns s: 2^clamp((gamma_t - gamma_s) log2 e, -20 log2 e, 0) below the diagonal, 1 on it, 0 above;
-# log2 e and -20 log2 e as the kernel holds them in float16
-j = cols(64)
-l2e = const(1.4423828125)
-lo = const(-28.859375)
-
-
-@block(names=dict(gi="gamma", gj="gamma", d="decay"))
-def gdn_dc(gi: Vec[f16], gj: Row[f16, None]):
-    e = exp2(max(min((gi - gj) * l2e, 0), lo))
-    d = where(i + 1 > j, where(i > j, e, 1), 0) >> Row[f16]
-
-
-# p6: S = S lam_63 + U in place, and its float16 rows
-i = rows("32", multiple=32)
-j = cols(128)
-
-
-@block(names=dict(S="sr", d="lam", e="su", y="sr"))
+@block
 def gdn_s6(S: Row[f32], d: Vec[f32, 63], e: Tile[f16]):
     y = S * d + e               >> Row[f32]
     h = y                       >> Row[f16]
 
 
-# p_state_pack: the float32 rows of S0 copied into the state rows and rounded to float16 rows
-@block(names=dict(x="raw", y="sr"))
-def gdn_sp(x: Row[f32]):
-    y = x                       >> Row[f32]
-    h = x                       >> Row[f16]
-
-
-# a float16 row buffer -> its transpose as tiles (k^T, the state and dt tiles)
-i = rows("C", multiple=32)
-j = cols("R", multiple=32)
-
-
-@block(names=dict(x="src", y="dst"))
-def tr_rt16(x: Row[f16].T):
-    y = x                       >> Tile[f16].pad(rows=None)
+@transfer
+def store_state(sr):
+    S1[h] = sr

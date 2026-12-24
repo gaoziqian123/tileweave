@@ -1,9 +1,0 @@
-{
-  "tensors": {
-    "X": "float16"
-  },
-  "workers": {
-    "name": "workers",
-    "value": 6
-  }
-}

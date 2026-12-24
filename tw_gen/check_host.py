@@ -1,4 +1,4 @@
-"""Host check of variants (gcc, no simulator, no phone).   check_host.py <problem> <out json> <sources.json> [--only a,b]   also runs the code of the library entry ("library")
+"""Host check of variants (gcc, no simulator, no phone).   check_host.py <problem> <out json> <sources.json> [--only a,b]
 sources.json: {problem: {variant name: source}} of the derived space (tileweave/tw_derive space.py); per-variant runs with a time limit: tw_derive/hostcheck.py.
 Reference: float64, from the float16 inputs.  Every output of every call: NMSE <= 5e-4, finite, padding right, nothing written elsewhere, no two threads on one place, inputs unchanged."""
 import ctypes
@@ -15,7 +15,6 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 TL = Path(os.environ.get("TILELANG_ROOT", ROOT / "tilelang"))                       # TileLang with the Hexagon extension (HexTile); default: next to this repository
-LIB = Path(os.environ.get("TW_LIBRARY", HERE.parent / "tw_llm/library/entries"))   # earlier block library, comparison only
 os.environ["TVM_LIBRARY_PATH"] = f"{TL}/build/lib"
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(HERE), str(TL), f"{TL}/3rdparty/tvm/python"]
@@ -26,12 +25,6 @@ from programs import HEAD, TEST  # noqa: E402
 LIMIT, TINY, f16, f32 = 5e-4, 2. ** -14, np.float16, np.float32
 up = lambda a, m: -(-a // m) * m
 DIAG = [r // 2 * 64 + 2 * r + r % 2 for r in range(32)]
-
-
-def library(block):
-    """code.py of the library entry of a block, as it is"""
-    d, = [f.parent for f in LIB.glob("*/*/spec.json") if json.loads(f.read_text())["block"] == block]
-    return (d / "code.py").read_text()
 
 
 def compile_source(text, params, out, tensor):
@@ -267,11 +260,10 @@ def gdn_decay(so, c):
 
 
 CASES = {"softmax": [dict(top=352, BC=320, gqa=4), dict(top=160, BC=192, gqa=2), dict(top=128, BC=640, gqa=8), dict(top=96, BC=64, gqa=6), dict(top=352, BC=320, gqa=4, absent=1), dict(top=96, BC=64, gqa=6, absent=1)],
-         "softmax_nomask": [dict(top=352, BC=320, gqa=4), dict(top=96, BC=64, gqa=4)],
          "layout_q": [dict(BR=48, gqa=4), dict(BR=40, gqa=2), dict(BR=32, gqa=6)], "convert_out": [dict(BR=48, gqa=4), dict(BR=40, gqa=2), dict(BR=32, gqa=6)], "layout_v": [dict(top=192), dict(top=64)],
          "norm_out": [dict(top=96, cols=128, N=128), dict(top=64, cols=96, N=160), dict(top=64, cols=32, N=32)],
          "gdn_gate": [dict(top=64), dict(top=128)], "gdn_decay": [dict(top=64), dict(top=128)]}
-RUN = {"softmax": lambda so, c: online(so, c, not c.get("absent")), "softmax_nomask": lambda so, c: online(so, c, False), "layout_q": layout_q, "layout_v": layout_v, "convert_out": convert_out, "norm_out": norm_out, "gdn_gate": gdn_gate, "gdn_decay": gdn_decay}
+RUN = {"softmax": lambda so, c: online(so, c, not c.get("absent")), "layout_q": layout_q, "layout_v": layout_v, "convert_out": convert_out, "norm_out": norm_out, "gdn_gate": gdn_gate, "gdn_decay": gdn_decay}
 
 
 def one(job):
@@ -292,11 +284,6 @@ def one(job):
 
 def main(problem, out, sources, only=None):
     src = dict(json.loads(Path(sources).read_text())[problem])
-    try:
-        src["library"] = library(problem)
-    except ValueError:                                                # no library entry: the existing hand-written version of the operator kernel
-        from existing import EXISTING
-        src["library"] = EXISTING[problem]
     if only:
         src = {n: t for n, t in src.items() if n in only}
     jobs = [(problem, n, t, k) for n, t in src.items() for k in range(len(CASES[problem]))]
@@ -310,9 +297,9 @@ def main(problem, out, sources, only=None):
             r["nmse"] = {x: max(w.get(x, 0), r["nmse"].get(x, 0)) for x in {*w, *r["nmse"]}}
     Path(out).write_text(json.dumps(dict(problem=problem, cases=CASES[problem], limit=LIMIT, variants=res), indent=1) + "\n")
     bad = {n: r["bad"][:2] for n, r in res.items() if not r["ok"]}
-    print(problem, "variants", len(res) - 1, "passed", sum(r["ok"] for n, r in res.items() if n != "library"), "library", res.get("library", {}).get("ok"), res.get("library", {}).get("nmse"))
+    print(problem, "variants", len(res), "passed", sum(r["ok"] for r in res.values()))
     for x in sorted({x for r in res.values() for x in r["nmse"]}):
-        v = [r["nmse"].get(x, 0) for n, r in res.items() if n != "library"]
+        v = [r["nmse"].get(x, 0) for r in res.values()]
         print(f"  {x}: NMSE of the variants {min(v):.1e} .. {max(v):.1e}")
     for n, b in list(bad.items())[:6]:
         print("  BAD", n, *b, sep="\n      ")

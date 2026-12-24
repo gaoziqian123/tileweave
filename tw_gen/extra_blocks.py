@@ -1,10 +1,10 @@
 """Equations of blocks that no program of examples/ calls; tw_gen/problems.py reads them with the examples.
 
 1. small operators of Qwen3.5-0.8B (float32 rows in and out, as the ggml graph), one call = rows of one tensor.  Their serial program is the
-   same for all of them: the row-stream form of tw_llm/steps/rowstream.py (for every chunk of rows: fetch the rows, run the block, store
+   same for all of them: the row-stream form of tw_kernel/steps/rowstream.py (for every chunk of rows: fetch the rows, run the block, store
    the rows; shared rows such as weights once).  sigmoid(t) = 1 / (1 + exp(min(-t, 80))): the bound keeps exp finite; for t < -80 the
    value is below 2e-35 either way;
-2. norm_out: the output of FA prefill in one block (inverse sums, normalisation, float32 rows), priced alone by tw_llm/single;
+2. norm_out: the output of FA prefill in one block (inverse sums, normalisation, float32 rows), priced alone by tw_kernel/single;
 3. tr_rr16: the transpose of a float16 row buffer into rows.
 """
 from __future__ import annotations

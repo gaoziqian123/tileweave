@@ -27,7 +27,6 @@ def program(d: H.Tensor, rows: int, kv_rows: int, top=352, BC=320, gqa=4, worker
 TEST = {
     "softmax": ONLINE.replace("@CALL@", "H.work_run(softmax_worker, workers, scores, probs, maxima, sums, rescale, mask[:, 64:64 + BC], scratch, rows, kv_rows, BC, gqa)"),
     "softmax_absent": ONLINE.replace("@CALL@", "H.work_run(softmax_worker, workers, scores, probs, maxima, sums, rescale, None, scratch, rows, kv_rows, BC, gqa)"),
-    "softmax_nomask": ONLINE.replace("@CALL@", "H.work_run(softmax_nomask, workers, scores, probs, maxima, sums, rescale, scratch, rows, kv_rows, BC)"),
     "layout_q": f'''
 
 @H.prim_func

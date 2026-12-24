@@ -19,6 +19,8 @@ import facts as F           # noqa: E402
 import layout as LY         # noqa: E402
 import colwise as CW        # noqa: E402
 import transpose as TR      # noqa: E402
+import nest as NE           # noqa: E402
+import rowvec as RV         # noqa: E402
 from graph import Graph     # noqa: E402
 
 W = lambda dt: D.regs(dt) if dt else 1
@@ -59,6 +61,10 @@ def pass_content(g, k, carry):
                 return
             loads[f"<{carry}:{v}>"] = D.SCRATCH_DTYPE
             return
+        if kind == "mulw":                                             # R47: read by the multiply-add of its sum; the operands stay float16
+            for x in g.kids(e):
+                walk(x, "float16")
+            return
         wt = g.typ(e)
         f32 |= wt == "float32"
         if kind == "tri":
@@ -76,7 +82,7 @@ def pass_content(g, k, carry):
             evaluated.append(v)
             walk(g.defs[v], g.typ(v))
     accs = {r: e[0] for r, e in g.defs.items() if e[0] in F.MONOIDS and at[e[1][1]] == k}
-    acc_in = {r: g.typ(g.defs[r][1]) for r in accs}                     # width of what a reduction adds (2026-12-21: float32 row sums)
+    acc_in = {r: "mulw" if g.defs[g.defs[r][1][1]][0] == "mulw" else g.typ(g.defs[r][1]) for r in accs}                     # width of what a reduction adds (2026-12-21: float32 row sums)
     stores = {o: g.t[o].dtype for o in g.outs if o in at and at[o] == k}
     if carry in ("kept", "outbuf"):
         stores.update({f"<{carry}:{v}>": D.SCRATCH_DTYPE for v in cross if at[v] == k})
@@ -92,7 +98,8 @@ def pass_content(g, k, carry):
     for r, e in g.defs.items():
         if r in accs:
             a = e[1][1]
-            results[a] = max(results.get(a, 0), W(g.typ(a)))
+            if g.defs[a][0] != "mulw":
+                results[a] = max(results.get(a, 0), W(g.typ(a)))
     out = dict(evaluated=evaluated, loads=loads, consts=consts, rowops=rowops, accs=accs, stores=stores, results=results, f32=f32,
                prims=sorted(prims), acc_in=acc_in)
     if tri:
@@ -102,6 +109,8 @@ def pass_content(g, k, carry):
 
 def acc_prim(c, r, kind):
     """device entry of a reduction state: the float32 row sum has its own (2026-12-21); every other reduction the entry of its kind"""
+    if kind == "sum_j" and c.get("acc_in", {}).get(r) == "mulw":
+        return "sum_j:mulw"
     return "sum_j:float32" if kind == "sum_j" and c.get("acc_in", {}).get(r) == "float32" else kind
 
 
@@ -120,11 +129,11 @@ def need(g, e, exp, held=None):
             return held[e[1]]
         return need(g, g.defs[e[1]], exp, held)
     ks = sorted((need(g, x, exp, held) for x in g.kids(e)), reverse=True)
-    w = W(g.typ(e))
+    w = 0 if k == "mulw" else W(g.typ(e))
     h, best = 0, 0
     for x in ks:
         best = max(best, h + x)
-        h += min(x, w) if x else 0
+        h += min(x, w or 1) if x else 0
     own = {"exp2": D.PRIM_REGS[f"exp2:{exp or 'any'}"]["temps"], "inv": D.PRIM_REGS["inv"]["temps"], "exp": D.PRIM_REGS["exp"]["temps"],
            "log": D.PRIM_REGS["log"]["temps"]}.get(k, 0)
     if w == 2 and any(g.typ(x) == "float16" for x in g.kids(e) if x[0] != "const"):
@@ -283,7 +292,7 @@ def facts_of(g, p):
         rems = sorted({r % B for r in range(even, even * B + 1, even)} - {0})       # rows of the last bundle that a row count of the multiple leaves
         if rems == [1] and not tile_any:                                          # one row: the last bundle computes its first row (guard in the loop),
             sizes[B].append("guarded")                                            # no peeled copy; not with a 32-row tile output of pad 'any' (R11)
-        # tail 'remainder' (peeled last bundle(s), names *_r): ILLEGAL until a host reproducer exists -- wrong on the phone, dev-block-derive3-20261220 pick-fa-v3.json: 74 invalid measurements, all _r, NMSE up to 1e62
+        # tail 'remainder' (peeled last bundle(s), names *_r): ILLEGAL until a host reproducer exists -- wrong on the phone, block-derive3 pick-fa-v3.json: 74 invalid measurements, all _r, NMSE up to 1e62
         if not sizes[B]:
             del sizes[B]
     # ---- R7 / R15 / R16 / R17 columns
@@ -319,6 +328,9 @@ def facts_of(g, p):
 def derive_variants(p, consts_occupy=None):
     """descriptors of every derived variant (legal in every copy of the block, R18), with registers and what a renderer has to do.
     consts_occupy: None -> device default"""
+    for X in (RV, NE):                                                           # per-row values only (rowvec.py); matrix operations (nest.py), 2026-12-22
+        if X.applies(p):
+            return X.derive_variants(p)
     if TR.applies(p):                                                            # a transposed view: a layout map (transpose.py, 2026-12-21)
         return TR.derive_variants(p)
     if CW.applies(p):                                                            # reductions / scans over i: the column-major loop (colwise.py, 2026-12-21)
@@ -383,6 +395,7 @@ def derive_variants(p, consts_occupy=None):
     assert not any(d["rows_tail"] == "remainder" for d in out)                   # see facts_of: the peeled remainder tail is not derived
     out += pair_store_variants(copies, f0, out)                                   # R29 (2026-12-21 derive-allops3): appended, the others unchanged
     out += const_row_variants(copies, f0, out)                                    # R36 (2026-12-22 dev-gdn-p4): appended, the others unchanged
+    out += wide_state_variants(copies, f0, out)                                   # R50 (2026-12-23): appended, the others unchanged
     return out, copies, infos
 
 
@@ -517,7 +530,7 @@ def const_row_variants(copies, f0, ds):
     Also (same twin): a ROW operand with no leading index (one row for every i, R13), not written by the block, in a block of ONE column group (64 columns):
     its register is loaded once before the row loop instead of once per bundle.  Why: the store of every bundle may alias that load for the toolchain
     (no restrict between the operand buffers), so the reload after each store serialises the iterations and the software pipeliner gives up (phone p6/p7
-    sessions of dev-gdn-p4-20261222: gdn_dc +186 us per call of the kernel; pipelined only with the load hoisted)."""
+    sessions of gdn-p4: gdn_dc +186 us per call of the kernel; pipelined only with the load hoisted)."""
     if not (f0.get("crows") or f0.get("hrows")) or f0["group"] or any(
             (set(f.get("crows") or ()), set(f.get("hrows") or ())) != (set(f0["crows"]), set(f0["hrows"])) for f in [facts_of(g, g.p) for g in copies[1:]]):
         return []
@@ -534,7 +547,34 @@ def const_row_variants(copies, f0, ds):
     return out
 
 
+def wide_state_variants(copies, f, ds):
+    """R50 (2026-12-23): the twin of a variant whose float32 sums and products stay in the wide register state (R46, there for the sums over a loop, here for an expression of
+    one element): x y + z is formed and rounded once, when it is stored or when a product takes it as a factor.  Property: every rounding that is left out is one that the
+    equations do not ask for; an exact widening of a float16 operand is exact in the wide state too.  Legal: the states stay in registers, i.e. the loop holds no more live
+    registers than there are (the machine does not spill them correctly), nothing is carried between loops, and there is no shorter last column group."""
+    if len(copies) != 1 or f["n"] != 1 or f["cross"] or f["valid"] != f["full"] or f["zero_rows"]:
+        return []
+    g = copies[0]
+    if not any(x[0] in ("add", "sub", "mul") and g.typ(x) == "float32" and has_j(g, x) for d in g.defs.values() for x in tree(g, d)) or any(d[0] in F.MONOIDS for d in g.defs.values()):
+        return []
+    return [dict(d, wide=1, regs=list(d["regs"]), regs_strict=list(d["regs_strict"])) for d in ds
+            if not d.get("kind") and not d.get("direct") and d["order"] == "R" and d["B"] % 2 == 0 and d["cols"]["remainder_groups"] == "none" and not d["cols"]["end"]
+            and d["rows_tail"] in ("divides", "whole") and max(d["regs_strict"]) <= D.NREGS]
+
+
+def tree(g, e):
+    return [e] + [y for x in g.kids(e) for y in tree(g, x)]
+
+
+def has_j(g, e):
+    """a value with columns (a per-row value is not part of the loop)"""
+    return g.domain(e[1]) == "ij" if e[0] in ("load", "ref") else any(has_j(g, x) for x in g.kids(e))
+
+
 def info_of(p):
+    for X in (RV, NE):
+        if X.applies(p):
+            return X.info(p)
     if TR.applies(p):
         return TR.info(p)
     if CW.applies(p):

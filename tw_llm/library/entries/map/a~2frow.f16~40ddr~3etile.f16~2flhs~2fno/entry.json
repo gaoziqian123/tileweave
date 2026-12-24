@@ -1,9 +1,0 @@
-{
- "address": "map/a/row.f16@ddr>tile.f16/lhs/no",
- "source": "gemm_prefill.layout_x (runs/gemm-fill-1/round2/layout_x.py)",
- "price": {
-  "hexagon-v81": {
-   "fetch_pack_kib": "vector:pack_two_buffers"
-  }
- }
-}

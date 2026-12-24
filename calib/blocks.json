@@ -1,0 +1,39 @@
+{
+ "_": "Prices of block operations measured alone on a phone (µs per unit and thread; hexagon-v81), beside the coefficients of calib-H.json.  contention: the kind of vector work for predict.py, \"main\": the calling thread; one_block: price if the outer loop has one block only.",
+ "scan_64": {
+  "contention": "main",
+  "price": 0.00266,
+  "unit": "主线程看 1 行里的 64 个 float16，判断有没有大于界限的",
+  "phone": "${DEVICE_SERIAL}",
+  "sessions": [
+   "hexagon-build/results/fa-range/single/pack-llm/sessions/s2"
+  ]
+ },
+ "norm_kib_ddr": {
+  "contention": "unpack",
+  "price": 0.13368,
+  "unit": "把 tile 格式的 float16 逐行除以一个数，转成 float32 直接写到 DDR，2 行一份。按写出的数据量算，1 KiB；每行不足 512 字节按 512 字节算",
+  "phone": "${DEVICE_SERIAL}",
+  "sessions": [
+   "hexagon-build/results/single-block/pack-near/sessions/s1"
+  ]
+ },
+ "softmax_nomask_group": {
+  "contention": "softmax",
+  "price": 1.12342,
+  "unit": "没有 mask 的在线 softmax 中，64 行一组的固定开销。一组不能再拆给两个线程",
+  "phone": "${DEVICE_SERIAL}",
+  "sessions": [
+   "hexagon-build/results/single-block/pack-near/sessions/s1"
+  ]
+ },
+ "softmax_nomask_cell": {
+  "contention": "softmax",
+  "price": 0.71086,
+  "unit": "没有 mask 的在线 softmax 中，64 行 × 64 列的主体计算；列数不满 64 按 64 算。块大小在列方向必须是 64 的倍数",
+  "phone": "${DEVICE_SERIAL}",
+  "sessions": [
+   "hexagon-build/results/single-block/pack-near/sessions/s1"
+  ]
+ }
+}

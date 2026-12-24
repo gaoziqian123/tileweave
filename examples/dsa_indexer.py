@@ -1,48 +1,48 @@
 # DSA lightning indexer (prefill): res[t, s] = sum_h relu(q[t, h] . k[s]) w[t, h] + mask[t, s].
 from __future__ import annotations
 
-from lang import Row, Tile, block, cols, f16, matrix, rows, vector  # noqa: F401
-from serial_lang import kernel, tokens  # noqa: F401
+from lang import Row, Tile, block, cols, f16, f32, matrix, rows, vector  # noqa: F401
+from serial_lang import each, kernel  # noqa: F401
 
 
 # ---------------------------------------------------------------- the serial program
 @kernel
-def dsa_indexer(q, k, w, mask, res):
-    kt = tr_kn(k)
-    for t in tokens(T):
-        qa = layout_v(q)
-        wa = dsa_w(w)
+def dsa_indexer_prefill(q, k, w, mask, res):
+    kt = tr_rt16(k)
+    for t in each(T):
+        qa = pack_q(q[t])
+        wa = dsa_w(w[t])
         r = score(qa, kt, wa)
         res = finish(r, mask)
 
 
 # ---------------------------------------------------------------- the blocks
-# K rows -> K^T weight tiles, once, split over the workers
-i = rows("128", multiple=32)
-j = cols("kv_rows", multiple=32)
+# K rows -> K^T weight tiles, once
+i = rows("C")
+j = cols("R")
 
 
-@block(names=dict(x="k_raw", y="k_t"))
-def tr_kn(x: Row[f16].T):
-    y = x                       >> Tile[f16].pad(rows=None)
+@block
+def tr_rt16(x: Row[f16].T):
+    y = x                       >> Tile[f16]
 
 
 # q[t] rows -> activation tiles
-i = rows("kv_rows")
-j = cols(128)
+i = rows("heads")
+j = cols("dim")
 
 
-@block(name="prepare_v", names=dict(x="v_raw", y="v_tiles"))
-def layout_v(x: Row[f16]):
-    y = x >> Tile[f16].pad(rows=0).layout("layout")
+@block
+def pack_q(x: Row[f16]):
+    y = x                       >> Tile[f16]
 
 
 # w[t] -> row 0 of activation tiles (row r of a product depends on row r of the activation only, and only row 0 is read)
-i = rows("1", multiple=1)
-j = cols("heads", multiple=64)
+i = rows(1)
+j = cols("heads")
 
 
-@block(names=dict(x="src", y="dst"))
+@block
 def dsa_w(x: Row[f16, None]):
     y = x                       >> Tile[f16]
 
@@ -54,4 +54,14 @@ def score(qa, kt, wa):
 
 @vector
 def finish(r, mask):
-    res[t] = wide(r[0]) + mask[t]
+    res[t] = dsa_out(r[0:1], mask[t])
+
+
+# row 0 of the result tiles + the mask row (float16, -inf where masked)
+i = rows(1)
+j = cols("keys")
+
+
+@block
+def dsa_out(r: Tile[f16], m: Row[f16]):
+    y = f32(r) + m              >> Row[f32]

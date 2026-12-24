@@ -2,8 +2,8 @@
 # every query head; the G = H / KVH query heads of one K/V head share its K and V.
 from __future__ import annotations
 
-from lang import Diag, Row, State, Tile, Vec, absent, block, cols, f16, f32, fact, main, matrix, rows, transfer, vector  # noqa: F401
-from serial_lang import each, kernel, tiles  # noqa: F401
+from lang import Diag, Row, State, Tile, Vec, block, cols, f16, f32, main, matrix, rows, transfer, vector  # noqa: F401
+from serial_lang import each, kernel, steps  # noqa: F401
 
 SHAPE = ["S", "H", "KVH"]                    # sequence length, query heads, K/V heads
 DERIVED = {"G": "H // KVH", "D": "128"}      # query heads per K/V head; head dimension
@@ -13,20 +13,20 @@ DERIVED = {"G": "H // KVH", "D": "128"}      # query heads per K/V head; head di
 @kernel
 def fa_prefill(Q: "float16[H, S, D]", K: "float16[KVH, S, D]", V: "float16[KVH, S, D]", mask: "float16[S, S]",
                output: "float32[H, S, D]"):
-    for q_rows in tiles(S, "BR"):
+    for q_rows in steps(S, "BR"):
         mask_rows = fetch_mask(mask, q_rows)
         kv_range = find_range(mask_rows, q_rows)
         for h in each(KVH):
             q_raw = fetch_q(Q, h, q_rows)
             q_tiles = layout_q(q_raw, q_rows)
-            maxima = sums = acc = None
-            for kv_rows in tiles(S, "BC", within="kv_range", grid=64):     # [start, end) of kv_range, rounded out to 64
+            maxima, sums, acc = -10000, 0, 0
+            for kv_rows in steps(S, "BC", within="kv_range", grid=64):     # [start, end) of kv_range, rounded out to 64
                 k_raw = fetch_k(K, h, kv_rows)
                 v_raw = fetch_v(V, h, kv_rows)
                 k_tiles = layout_k(k_raw, kv_rows)
                 scores = multiply_qk(q_tiles, k_tiles, q_rows, kv_rows)
                 v_tiles = layout_v(v_raw, kv_rows)
-                probs, rescale, maxima, sums = softmax(scores, mask_rows, maxima, sums, q_rows, kv_rows)
+                probs, rescale, maxima, sums = softmax(scores, mask_rows[:, kv_rows], maxima, sums, q_rows, kv_rows)
                 acc = multiply_pv(probs, rescale, v_tiles, acc, q_rows, kv_rows)
             inverse = invert_sums(sums, q_rows)
             out_tiles = normalize(inverse, acc, q_rows)
@@ -35,17 +35,26 @@ def fa_prefill(Q: "float16[H, S, D]", K: "float16[KVH, S, D]", V: "float16[KVH, 
 
 
 # ---------------------------------------------------------------- the blocks
-gqa = fact(2)                      # query heads per K/V head: a multiple of 2
-
-
 @transfer
 def fetch_mask(mask, q_rows):
     mask_rows = mask[q_rows, :]
 
 
+# 1 for a column that some row does not mask (written for one group of 64 columns)
+i = rows("q_rows")
+j = cols(64)
+
+
+@block
+def kv_used(m: Row[f16]):
+    u = where(max_i(m) > -16, 1, 0) >> Row[f16, None]
+
+
 @main
 def find_range(mask_rows, q_rows):
-    kv_range = column_range(mask_rows > -16)       # [start, end) holding every unmasked column; (0, 0) when none
+    used = kv_used(mask_rows)
+    end = max_j(where(used > 0, j + 1, 0))                     # behind the last used column j; 0 when no column is used
+    kv_range = min_j(where(used > 0, j, end)), end             # from the first used column on; (0, 0) when no column is used
 
 
 @transfer
@@ -54,13 +63,13 @@ def fetch_q(Q, h, q_rows):
 
 
 # Q rows -> matrix-engine tiles, the rows of the G heads of one token next to each other
-i = rows("q_rows * gqa", multiple=2)
+i = rows("q_rows * G")
 j = cols(128)
 
 
-@block(name="prepare_q", names=dict(x="raw", y="packed"))
-def layout_q(x: Row[f16, i % gqa, i // gqa]):
-    y = x >> Tile[f16].layout("layout")
+@block
+def layout_q(x: Row[f16, i % G, i // G]):
+    y = x                       >> Tile[f16]
 
 
 @transfer
@@ -79,13 +88,13 @@ def layout_k(k_raw, kv_rows):
 
 
 # K rows -> K^T tiles
-i = rows("128", multiple=32)
-j = cols("kv_rows", multiple=32)
+i = rows(128)
+j = cols("kv_rows")
 
 
-@block(names=dict(x="k_raw", y="k_t"))
+@block
 def tr_kn(x: Row[f16].T):
-    y = x                       >> Tile[f16].pad(rows=None)
+    y = x                       >> Tile[f16]
 
 
 @matrix
@@ -98,37 +107,41 @@ i = rows("kv_rows")
 j = cols(128)
 
 
-@block(name="prepare_v", names=dict(x="v_raw", y="v_tiles"))
+@block
 def layout_v(x: Row[f16]):
-    y = x >> Tile[f16].pad(rows=0).layout("layout")
+    y = x                       >> Tile[f16]
 
 
 # online softmax of one K/V block (powers of 2: the scores carry log2 e)
 i = rows()
-j = cols("kv_rows", pad_to="BC", multiple=64)
+j = cols("kv_rows")
 
 
-@block(name="softmax_worker", names=dict(p="probabilities", r="diagonal", m="maxima", S="sums"), order="scores p m S r", temp=("scratch", 4))
+@block
 def softmax(scores: Tile[f16],
-            mask:   Row[f16, i // gqa] = absent(0),
+            mask:   Row[f16, i // G],
             m:      State[Vec[f32]] = -10000.,
             S:      State[Vec[f32]] = 0.):
     s  = where(mask > -16, scores + mask * log2e, -inf)
     m2 = max(m, max_j(s))
-    p  = exp2(s - m2)          >> Tile[f16].pad(cols=0)
-    r  = exp2(m - m2)          >> Diag[f16]
+    p  = exp2(s - m2)           >> Tile[f16]
+    r  = exp2(m - m2)           >> Diag[f16]
     S  = S * r + sum_j(p)
     m  = m2
 
 
 @matrix
 def multiply_pv(probs, rescale, v_tiles, acc, q_rows, kv_rows):
-    acc = rescale @ acc + probs @ v_tiles          # the first K/V block: probs @ v_tiles
+    acc = rescale @ acc + probs @ v_tiles
 
 
-@main
-def invert_sums(sums, q_rows):
-    inverse = diag(1 / sums)
+# 1 / sums as a diagonal matrix
+i = rows()
+
+
+@block
+def invert_sums(s: Vec[f32]):
+    y = 1 / s                   >> Diag[f16]
 
 
 @matrix
@@ -137,13 +150,13 @@ def normalize(inverse, acc, q_rows):
 
 
 # output tiles -> float32 rows in the order of the output (head, then token)
-i = rows("tokens * gqa", multiple=2)
+i = rows("q_rows * G")
 j = cols(128)
 
 
-@block(name="store_output", names=dict(x="src", y="dst"))
+@block
 def convert_out(x: Tile[f16]):
-    y = x >> Row[f32, i % gqa, i // gqa]
+    y = x                       >> Row[f32, i % G, i // G]
 
 
 @transfer

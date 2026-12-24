@@ -4,6 +4,9 @@
 #include "self/runtime.h"
 #include GENERATED
 #include <stdlib.h>
+#ifndef ARENA
+#define ARENA (1 << 20)        /* bytes of DDR for the program */
+#endif
 enum { G = 4096, NB = 16 };
 static struct { char *p; size_t n; } b[NB]; static int nb, conflicts, clash_buffer, guard, dry, inside; static char *V_, *D_, *old[NB], *sum[NB]; static unsigned char *who[NB];
 int buffers(void) { return nb; } void *address_of(int i) { return b[i].p; } size_t size_of(int i) { return b[i].n; } int conflicts_(void) { return conflicts; } int clash(void) { return clash_buffer; } int guards(void) { return guard; }
@@ -23,23 +26,22 @@ self_status self_work_run(self_runtime *r, self_worker_fn f, void *a, unsigned n
     for (int k = 0; k < nb; ++k) { memcpy(b[k].p, sum[k], b[k].n); free(old[k]); free(sum[k]); free(who[k]); for (int j = 0; j < G; ++j) if (b[k].p[-1 - j] != 0x7F || b[k].p[b[k].n + j] != 0x7F) guard = k + 1; }
     for (unsigned i = 0; i < n; ++i) if (r->workers[i].status) return r->workers[i].status;
     return SELF_OK; }
-self_status self_dma_submit(self_worker_ctx *w, const self_dma_desc *d, self_dma_ticket *t) { return SELF_UNSUPPORTED; }
-self_status self_dma_wait(self_worker_ctx *w, self_dma_ticket t) { return SELF_OK; }
-self_status self_runtime_drain(self_runtime *r) { return SELF_OK; }
-#ifndef FIVE
+/* DMA.  dma_late = 1: the destination is filled with 0x7F at the submit and the data arrive at the wait (a block that reads without waiting sees 0x7F..);
+ * dma_late = 0: the data arrive at the submit (a transfer into a place that is still in use destroys it).  Sizes and offsets in bytes, rows of row_elements. */
+enum { NQ = 256 }; static self_dma_desc q_[NQ]; static uint64_t q_in, q_out; int dma_late, dma_jobs;
+static void dma_move(const self_dma_desc *d, int fill) { size_t e = d->datatype == SELF_F32 ? 4 : 2; for (size_t i = 0; i < d->rows; ++i) { char *y = (char *)(uintptr_t)d->dst + d->dst_offset + i * d->dst_stride;
+    if (fill) memset(y, 0x7F, d->row_elements * e); else memcpy(y, (char *)(uintptr_t)d->src + d->src_offset + i * d->src_stride, d->row_elements * e); } }
+static void dma_until(uint64_t n) { for (; q_out < n; ++q_out) if (dma_late) dma_move(&q_[q_out % NQ], 0); }
+self_status self_dma_submit(self_worker_ctx *w, const self_dma_desc *d, self_dma_ticket *t) {
+    if (d->datatype != SELF_F16 && d->datatype != SELF_F32) return SELF_UNSUPPORTED;
+    if (q_in - q_out == NQ) dma_until(q_out + 1);
+    q_[q_in % NQ] = *d; dma_move(d, dma_late); ++q_in; ++dma_jobs; memset(t, 0, sizeof *t); t->owner = w; t->sequence = q_in; t->generation = 1; return SELF_OK; }
+self_status self_dma_wait(self_worker_ctx *w, self_dma_ticket t) { if (t.sequence > q_in) return SELF_INVALID; dma_until(t.sequence); return SELF_OK; }
+self_status self_hmx_wait(self_runtime *r, self_hmx_ticket t) { return SELF_OK; }      /* no matrix engine here: nothing to wait for */
+self_status self_runtime_drain(self_runtime *r) { dma_until(q_in); return SELF_OK; }
 int run(void *data, size_t bytes, int x0, int x1, int only_addresses) {
-    if (!V_) { V_ = aligned_alloc(4096, 8 << 20); D_ = aligned_alloc(4096, 1 << 20); memset(V_, 0x7F, 8 << 20); }
+    if (!V_) { V_ = aligned_alloc(4096, 8 << 20); D_ = aligned_alloc(4096, ARENA); memset(V_, 0x7F, 8 << 20); }
     self_runtime rt; memset(&rt, 0, sizeof rt); rt.native_work = rt.native_hmx = &rt; rt.n_workers = 6; rt.generation = 1; rt.vtcm = (uint8_t *)V_; rt.vtcm_bytes = 8 << 20; for (unsigned i = 0; i < 10; ++i) rt.workers[i] = (self_worker_ctx){&rt, &rt, i, 0, 0, SELF_OK};
     nb = 1; b[0].p = data; b[0].n = bytes; conflicts = guard = 0; dry = only_addresses; self_buffer d; memset(&d, 0, sizeof d); d.data = data; d.bytes = bytes; d.datatype = SELF_F32;
-    return program(d, x0, x1, &rt, D_, 1 << 20, V_, 8 << 20);
+    return program(d, x0, x1, &rt, D_, ARENA, V_, 8 << 20);
 }
-#else
-/* a phone block program (five tensors a b c y z, reps, rows, kv) once on the host: bench_gdn.py programs before they go to the phone */
-static self_buffer wrap(void *p, size_t n, self_dtype t) { self_buffer x; memset(&x, 0, sizeof x); x.data = p; x.bytes = n; x.datatype = t; return x; }
-int run5(void *a, size_t na, void *b_, size_t nb_, void *c, size_t nc, void *y, size_t ny, void *z, size_t nz, int reps, int rows, int kv) {
-    if (!V_) { V_ = aligned_alloc(4096, 8 << 20); D_ = aligned_alloc(4096, 1 << 20); memset(V_, 0x7F, 8 << 20); }
-    self_runtime rt; memset(&rt, 0, sizeof rt); rt.native_work = rt.native_hmx = &rt; rt.n_workers = 6; rt.generation = 1; rt.vtcm = (uint8_t *)V_; rt.vtcm_bytes = 8 << 20; for (unsigned i = 0; i < 10; ++i) rt.workers[i] = (self_worker_ctx){&rt, &rt, i, 0, 0, SELF_OK};
-    nb = 0; conflicts = guard = 0; dry = 0;
-    return tw_block_program(wrap(a, na, SELF_F16), wrap(b_, nb_, SELF_F16), wrap(c, nc, SELF_F16), wrap(y, ny, SELF_F32), wrap(z, nz, SELF_F32), reps, rows, kv, &rt, D_, 1 << 20, V_, 8 << 20);
-}
-#endif

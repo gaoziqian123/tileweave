@@ -1,5 +1,5 @@
 """Contention model of the calibration (copied from the calibration kit, scripts/predict.py; the library part only).
-Used by tw_llm/to_solver.py (scaled, slow, ones, KINDS, part, kind) and tw_llm/single.  The verdict run of the kit (main(): FA and GEMM predictions
+Used by tw_kernel/to_solver.py (scaled, slow, ones, KINDS, part, kind) and tw_kernel/single.  The verdict run of the kit (main(): FA and GEMM predictions
 against device measurements) needs the kit's measurement data and is not included.
 The kit's --patched model (tw_opt with the hardware terms of kernels-hw-terms.patch) is tw_opt itself in this repository: with a coefficient set
 without those terms tw_opt/kernels.py gives the old sums bit for bit."""

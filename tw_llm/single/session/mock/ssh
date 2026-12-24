@@ -1,4 +1,0 @@
-#!/bin/bash
-# dry-run stub for ssh: runs the remote command locally, ${REMOTE_HOME} -> $MOCK/home; the devlock of the phone only keeps the pipe protocol, the one of buildhost is home/bin/devlock, made by selftest.py
-c="${@: -1}"; case "$c" in *moe-exp/devlock*) echo READY; read r; exit 0;; esac
-exec bash -c "${c//\/home\/buildhost/$MOCK/home}"

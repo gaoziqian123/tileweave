@@ -2,38 +2,40 @@
 # tiles.
 from __future__ import annotations
 
-from lang import Row, Tile, block, cols, f16, f32, matrix, rows, transfer, vector  # noqa: F401
-from serial_lang import kernel, tiles  # noqa: F401
+from lang import Row, Tile, block, cols, f16, f32, matrix, rows, transfer  # noqa: F401
+from serial_lang import kernel, steps  # noqa: F401
 
-SHAPE = ["M", "N", "K"]                      # tokens, output width, inner length; N and K multiples of 32, M any
+SHAPE = ["M", "N", "K"]                      # tokens, output width, inner length; N a multiple of 32, K of 64, M any
 DERIVED = {}
 
 
 # ---------------------------------------------------------------- the serial program
 @kernel
 def gemm_prefill(X: "float16[M, K]", Wp: "float16[N, K], packed into tiles", Y: "float32[M, N]"):
-    for rows in tiles(M, "BR"):
-        x_tiles = layout_x(X, rows)
-        for cols in tiles(N, "BC"):
+    for rows in steps(M, "BR"):
+        x_rows = fetch_x(X, rows)
+        x_tiles = layout_x(x_rows)
+        for cols in steps(N, "BC"):
             w_tiles = fetch_w(Wp, cols)
             acc = multiply(x_tiles, w_tiles, rows, cols)
-            Y = store_y(acc, rows, cols)
+            y_rows = layout_y(acc)
+            Y = store_y(y_rows, rows, cols)
 
 
 # ---------------------------------------------------------------- the blocks
-@vector
-def layout_x(X, rows):
-    x_tiles = gp_act(X[rows])                      # each thread: 2 rows at a time, fetched from DDR into its own scratch
+@transfer
+def fetch_x(X, rows):
+    x_rows = X[rows]
 
 
-# activation rows -> matrix-engine activation tiles
-i = rows("2", multiple=2)
-j = cols("K", multiple=64)
+# activation rows -> matrix-engine tiles; the rows beyond the last token are not read by anybody
+i = rows()
+j = cols("K")
 
 
-@block(names=dict(x="src", y="dst"))
-def gp_act(x: Row[f16]):
-    y = x                       >> Tile[f16].pad(rows=None)
+@block
+def layout_x(x: Row[f16]):
+    y = x                       >> Tile[f16]
 
 
 @transfer
@@ -46,16 +48,15 @@ def multiply(x_tiles, w_tiles, rows, cols):
     acc = x_tiles @ w_tiles
 
 
-@vector
-def store_y(acc, rows, cols):
-    Y[rows, cols] = gp_stage(acc)                  # straight to DDR from the threads
-
-
 # float16 tiles -> float32 rows
-i = rows()
-j = cols("cols", multiple=32)
+j = cols("cols")
 
 
-@block(names=dict(x="src", y="dst"))
-def gp_stage(x: Tile[f16]):
+@block
+def layout_y(x: Tile[f16]):
     y = x                       >> Row[f32]
+
+
+@transfer
+def store_y(y_rows, rows, cols):
+    Y[rows, cols] = y_rows

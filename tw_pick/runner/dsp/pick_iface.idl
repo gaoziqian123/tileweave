@@ -1,0 +1,8 @@
+#include "AEEStdDef.idl"
+#include "remote.idl"
+interface pick_iface : remote_handle64 {
+    AEEResult power_on(rout sequence<int32> words);
+    AEEResult settle(in uint32 max_ms, rout sequence<int32> words);
+    AEEResult info(in uint32 index, rout sequence<octet> id, rout uint32 count);
+    AEEResult run(inrout sequence<octet> slab, in uint32 index, in uint32 loads, in sequence<uint32> bufs, in uint32 samples, in uint32 target_us, rout sequence<uint64> data);
+};

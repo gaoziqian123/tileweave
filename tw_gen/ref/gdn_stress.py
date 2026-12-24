@@ -1,4 +1,4 @@
-"""dev-gdn-stress-20261220: stress inputs, FP64 / FP32 references and the ggml test-backend-ops check for GDN prefill.
+"""gdn-stress: stress inputs, FP64 / FP32 references and the ggml test-backend-ops check for GDN prefill.
 
 Op (ggml_gated_delta_net, llama.cpp 03ab4fa02 ggml-cpu/ops.cpp:11297-11500, and our gdn_prefill ABI, ref_base.py):
   per token: S *= exp(g); delta = (v - k S) * beta; S += k^T delta; out = q S / sqrt(D).   value head h uses q/k head h % HK.

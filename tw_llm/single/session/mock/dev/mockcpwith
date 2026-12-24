@@ -1,2 +1,0 @@
-#!/bin/bash
-s=$1; shift; sed 's#\./compiler_run#mockdev.py compiler_run#; s/^sleep 1/sleep 0/' $s > $MOCK/cpwith.$$; exec bash $MOCK/cpwith.$$ "$@"

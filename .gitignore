@@ -1,2 +1,9 @@
 __pycache__/
 *.pyc
+
+# historical experiment outputs, kept on disk only
+/results/
+/pilot/
+/tw_kernel/runs/
+__pycache__/
+*.pyc

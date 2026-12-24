@@ -35,7 +35,7 @@ What the renderer does, by rule label (R..), as reference for the code below; th
  R15 full        A length that equals its full length gets its own copy of the code, with the constant.
  R16 narrow end  Columns: full length a multiple of 32, not of 64, no reduction: the last 64 columns are done again (writes the same values twice).  Legal: full length >= 64, the block has only maps.
  R17 narrow      Full length 32 (below 64): every value float32 on 32 places, one register.  Legal: maps only, outputs float32 rows, inputs that change along j float16 tiles (both rows of a
-                 pair widened at once, exact) or float32 rows.  R16 and R17 are both emitted; the length (a constant when HexTile compiles) picks one.
+                 pair widened at once, exact), float32 rows or float16 rows (widened, exact).  R16 and R17 are both emitted; the length (a constant when HexTile compiles) picks one.
  R18 optional    A tensor marked optional (absent value c): a second copy of the block for the call without it (H.present), the tensor replaced by c and the equations folded
                  (c op c, x + 0, x - 0, x * 1, where over two constants: exact for every operand).  A choice that is not legal for one copy is not a variant.
  R19 f32 pairs   Variant: in a float32 pass in row order, a float16 tile input is widened both rows at once (copy unzip_f16_f32, exact) instead of read, split and converted; a float16 tile
@@ -47,7 +47,7 @@ What the renderer does, by rule label (R..), as reference for the code below; th
                  (HexTile storage_plan: the sum of the temporaries' bytes, no reuse; what does not fit goes to DDR, and a DDR array takes &hx_ddr_next, which
                  refuses every region_outline of the function).  A choice of variants for the blocks of a caller is legal only if the caller compiled with them has
                  no more DDR arrays and no fewer outlined functions than the caller with its existing blocks; the pick is the legal choice with the lowest sum of
-                 prices.  Checked by compiling the caller (dev-block-gen3-20261220/scripts/context_sweep.py).  (2026-12-20 b3, after the phone runs f1 f2 e1 r1 k1)
+                 prices.  Checked by compiling the caller (block-gen3/scripts/context_sweep.py).  (2026-12-20 b3, after the phone runs f1 f2 e1 r1 k1)
  R24 fusion      Blocks that a caller runs one after the other on the same thread and rows: one loop over the bundles, every bundle through all of them.  Legal: all are maps over
                  rows (no group, no reduction across rows), equal row domains and row padding (R11), column lengths known when HexTile compiles, and no edge between them in
                  the dependence graph (no buffer written by one is read or written by another).  Variants: one variant per block with equal B and split.  (2026-12-20 b4)
@@ -102,6 +102,24 @@ is16 = lambda x: struct.unpack("<e", struct.pack("<e", x))[0] == x
 ON = dict(joint=1, conv=1, tree=1, state=1, full=1)
 
 
+def own_renderer(p):
+    """the module that renders the blocks of tw_derive nest.py / rowvec.py, else None"""
+    import sys
+    from pathlib import Path
+    d = str(Path(__file__).resolve().parents[1] / "tw_derive")
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    import nest
+    import rowvec
+    if rowvec.applies(p):
+        import gen_rowvec
+        return gen_rowvec
+    if nest.applies(p):
+        import gen_nest
+        return gen_nest
+    return None
+
+
 # ---------------------------------------------------------------- equations
 class Eqs:
     """nodes: ("load", tensor) ("const", v) ("ref", name) (op, a, b..) ("max_j", ref) ("sum_j", ref); reductions and their arguments get names"""
@@ -110,6 +128,10 @@ class Eqs:
     def __init__(s, p, absent=False):
         """absent: the copy for the call without the optional tensors (R18): they are constants, folded away"""
         s.p, s.defs, s.red = p, {}, {}
+        s.own = own_renderer(p)                                        # 2026-12-22 derive-highlevel: matrix operations / per-row values only: gen_nest, gen_rowvec
+        if s.own:
+            s.t, s.optional, s.outs, s.colwise, s.transpose = dict(p["tensors"]), [], [], False, False
+            return
         s.gone = {n: t.absent for n, t in p["tensors"].items() if absent and t.absent is not None}
         s.t = {n: t for n, t in p["tensors"].items() if n not in s.gone}
         s.optional = [t.param for t in p["tensors"].values() if t.absent is not None]
@@ -117,6 +139,8 @@ class Eqs:
             n = ast.parse(line.strip()).body[0]
             s.defs[n.targets[0].id] = s.node(n.value)
         s.outs = [n for n in s.t if n in s.defs]
+        import widen
+        widen.rewrite(s.defs, s.type, {n for n in s.outs if s.t[n].dtype == "float32"}, s.kids)      # R47
         s.colwise = any(x[0] in COLOPS for d in s.defs.values() for x in walk_plain(s, d))       # R27: reductions / scans over i (render_colwise)
         s.transpose = any(getattr(x, "view", None) == "T" for x in s.t.values())               # a transposed view: a layout map (render_transpose)
         if not s.colwise and not s.transpose:
@@ -211,6 +235,8 @@ class Eqs:
             return "float32"
         if k == "half":                                                # R25: rounding to float16 (device narrow primitive), written in the equations
             return "float16"
+        if k == "mulw":                                                # R47 (tw_derive widen.py)
+            return "float32"
         if k == "wide":                                                # R30 (2026-12-21 derive-allops3): exact widening to float32, written in the equations
             return "float32"
         return "float32" if k == "inv" or "float32" in [s.type(x) for x in s.kids(n)] else "float16"
@@ -317,22 +343,28 @@ def walk(e, n):
 
 
 def name(v):
+    if v.get("kind") == "nest":                                       # R40 .. R45: traversal, exponent rule, rows per pass
+        return f"m{v['traversal'][0]}{v['exponent'][0]}b{v['B']}{dict(state='q', pair='w').get(v.get('sums'), '')}"
+    if v.get("kind") == "rowvec":                                     # R37
+        return f"v{v['split'][0]}"
     if v.get("kind") == "transpose":                                  # layout map: grain (whole / source rows per call), split, network
         return f"tr{v['grain'] if v['grain'] != 'whole' else 'w'}{v['split'][0]}" + ("s" if v["network"] == "word_shuffle" else "")
     if v.get("kind") == "colwise":                                    # R27: column groups x rows
         return f"cb{v['B']}u{v['U']}{v['split'][0]}" + ("h" if v["W"] == 32 else "")
     off = "".join(k[0] for k in ON if not v[k])
     q = v.get("pair32")
-    w = ("m" + "".join(f"{x}{q[x]}" for x in sorted(q))) if isinstance(q, dict) else "w" if q else ""
+    w = (("m" + "".join(f"{x}{q[x]}" for x in sorted(q))) if isinstance(q, dict) else "w" if q else "") + ("q" if v.get("wide") else "")
     tail = {"remainder": "_r", "whole_zero": "_z"}.get(v.get("tail"), "") + ("_k" if v.get("kept") else "")
     return f"{v['carry'][0]}{v['order']}b{v['B']}u{v['U']}{v['exp'][:1]}{v['split'][0]}" + w + ("d" if v.get("direct") else "") + ("k" if v.get("rowsplit") else "") + ("l" if v.get("lanes") else "") + ("h" if v.get("crow") else "") + tail + (f"_{off}" if off else "")
 
 
 def from_desc(d, p):
     """variant of the renderer for a descriptor of the derived space (tileweave/tw_derive derive.derive_variants).  A descriptor that the removed rule
-    enumeration also produced gets the same variant dict as it did (same source; checked at the removal, dev-derive-only-20261220); the others carry the
+    enumeration also produced gets the same variant dict as it did (same source; checked at the removal, derive-only); the others carry the
     keys of the newer renderer features:
       carry 'outbuf', pair32 {param: bit} (mixed paths), tail 'remainder' | 'whole_zero'; a compile-time column remainder needs no key"""
+    if d.get("kind") in ("nest", "rowvec"):
+        return {k: d[k] for k in ("kind", "traversal", "exponent", "B", "split", "sums") if k in d}
     if d.get("kind") == "colwise":
         return dict(kind="colwise", B=d["B"], U=d["U"], W=d["W"], split=d["split"])
     if d.get("kind") == "transpose":
@@ -345,10 +377,14 @@ def from_desc(d, p):
         v["pair32"] = 1
     if d["lanes"]:
         v["lanes"] = 1
+    if "P" in d["order"] and not d["lanes"] and not e.perrow:         # a per-row operand in pair order: only as a lane pair of a register (pair_lanes)
+        assert not any(q[0] == "load" and e.t[q[1]].fmt == "vec" for m in e.jmaps for q in walk(e, e.defs[m])), "per-row operand in pair order without its register: not rendered"
     if d.get("direct"):                                               # R29 (2026-12-21 derive-allops3): pair stores of plain tile -> float32 row copies
         v["direct"] = 1
     if d.get("crow"):                                                 # R36 (2026-12-22 dev-gdn-p4): constant-row operands from a register, before the row loop
         v["crow"] = 1
+    if d.get("wide"):                                                 # R50 (2026-12-23): float32 sums and products in the wide state
+        v["wide"] = 1
     if d.get("rowsplit"):                                             # R34 (2026-12-21 derive-allops3): the row loop as (a, b) with i = a n + b B
         v["rowsplit"] = tuple(d["rowsplit"])
     pads = [e.t[n].pad_i for n in e.outs]
@@ -470,6 +506,7 @@ class Code:
         order = "R" if only is not None or zero else v["order"][k]
         units = [(a, b) for a in range(s.B // 2) for b in (0, 1)] if order == "P" else sel
         pair32 = v.get("pair32") and order == "R" and v["conv"] and only is None and len(sel) % 2 == 0          # R19
+        wq = v.get("wide") and order == "R" and v["conv"] and only is None and tail is None and not zero and len(sel) % 2 == 0          # R50
         span = len(cols) if v.get("direct") and tail is None and len(cols) > 1 and cols == [f"(u * {s.U} + {c})" for c in range(s.U)] else 1   # R29: U consecutive groups
         for col in cols:
             memo, at = {}, f"{col[1:]}:{col[1:]} + 64" if col[0] == "=" else f"{col} * 64:{col} * 64 + 64"
@@ -536,6 +573,8 @@ class Code:
             def value(n, u):
                 """register of node n for unit u"""
                 op = n[0]
+                if wq and op in ("add", "sub", "mul", "wide") and e.two(n) and e.type(n) == "float32":
+                    return ieee(*wide(n, u))
                 if op == "tri":                                      # R31: lanes j < i + k keep x, the others the constant (one lane-count keep)
                     assert order == "R" and n[3][0] == "const" and e.type(n) == "float16", "R31: row order, a constant outside, float16"
                     x = value(n[2], u)
@@ -557,9 +596,36 @@ class Code:
                 assert op != "min" or e.type(n) == "float32", "R32: a float16 min only inside a clamp with constant bounds"
                 a = wide_args(n, u) if e.type(n) == "float32" else [value(x, u) for x in e.kids(n)]
                 text = {"add": "{} + {}", "sub": "{} - {}", "mul": "{} * {}", "max": "H.max({}, {})", "min": "H.min({}, {})", "where": "H.select({} > {}, {}, {})", "exp2": s.exp2("{}", n),
-                        "wide": "{}",
+                        "wide": "{}", "half": s.half(n),
                         "inv": 'H.inverse({}, numeric="hvx_f32")', "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")'}[op].format(*a)
                 return once((text,), lambda: var(text))
+
+            def wide(n, u):
+                """R50: (register, "q" wide state | "s" float32) of a float32 node: sums and products stay in the wide state, a product takes float32 factors.
+                A float32 value enters a sum as value * 1, not by qf32_from: its zero would have the smallest exponent, and the v79 build without the qfloat pass stores a state
+                next to that exponent as about 2^106 (hexagon-sim, sim/z: from(0) - 0 * 0 stored and loaded; a zero product is right)"""
+                op = n[0]
+                if op == "ref" and e.at.get(n[1]) == k and e.two(n):
+                    return wide(e.defs[n[1]], u)
+                x = n[1] if op == "wide" else n
+                while x[0] == "ref" and e.at.get(x[1]) == k and e.two(x):
+                    x = e.defs[x[1]]
+                if x[0] == "load" and pair32 and e.t[x[1]].fmt == "tile" and s.p32(x[1]):
+                    return widened(x[1], u), "q"
+                if op not in ("add", "sub", "mul") or not e.two(n) or e.type(n) != "float32":
+                    y = s.const32(n[1]) if op == "const" else value(x, u)
+                    return (once(("wide", y), lambda: var(f'H.cast({y}, "float32")')) if op != "const" and e.type(x) == "float16" else y), "s"
+                put = ieee if op == "mul" else lambda y, q: y if q == "q" else once(("from", y), lambda: var(f"H.qf32_mul({y}, {s.const32(1.0)})"))
+                text = f"H.qf32_{op}({', '.join(put(*wide(q, u)) for q in e.kids(n))})"
+                return once((text,), lambda: var(text)), "q"
+
+            def ieee(y, q):
+                return y if q == "s" else once(("round", y), lambda: var(f"H.qf32_round({y})"))
+
+            def halved(m, r):
+                """a float32 value in float16, rounded once from where it stands"""
+                y, q = wide(("ref", m), r)
+                return once(("half", y), lambda: var(f'H.qf32_half({y}, accumulate_dtype="float16")' if q == "q" else f'H.cast({y}, "float16", numeric="qf32_convert")'))
 
             def wide_args(n, u):
                 """operands of a float32 operation.  R12: a constant takes the width of its operation.  R19: a float16 tile read by it comes as float32 rows of the pair"""
@@ -568,7 +634,7 @@ class Code:
                     if q[0] == "const":
                         out.append(s.const32(q[1]))
                     elif pair32 and q[0] == "load" and e.t[q[1]].fmt == "tile" and s.p32(q[1]):
-                        out.append(widened(q[1], u))
+                        out.append(ieee(widened(q[1], u), "q") if wq else widened(q[1], u))
                     else:
                         x = value(q, u)
                         out.append(once(("wide", x), lambda x=x: var(f'H.cast({x}, "float32")')) if e.type(q) == "float16" else x)
@@ -579,7 +645,7 @@ class Code:
                 def pair():
                     w = s.new("w")
                     st[0].extend([f'{w}l = H.local_vector_array(shape=(4, 32), dtype="float32")', f"{w} = {w}l.reshape(2, 64)",
-                                  f'H.copy(dst={w}[0:2, 0:64], src={e.t[t].param}[{s.row(r // 2 * 2)}:{s.row(r // 2 * 2)} + 2, {at}], cast="float32", numeric="unzip_f16_f32")'])
+                                  f'H.copy(dst={w}[0:2, 0:64], src={e.t[t].param}[{s.row(r // 2 * 2)}:{s.row(r // 2 * 2)} + 2, {at}], cast="float32", numeric="{'widen_pair_qf32' if wq else 'unzip_f16_f32'}")'])
                     return w
                 w = once(("w32 pair", t, r // 2), pair)
                 return once(("w32", t, r), lambda: var(f"H.load_vector({w}[{r % 2}, :64])", 0))
@@ -617,9 +683,11 @@ class Code:
 
             def stored(m, r):
                 """R12: a float32 value stored into a float16 buffer is rounded once, at the store"""
-                x = rowwise(m, r)
+                x = None if wq and e.type(e.defs[m]) == "float32" and e.t[m].dtype == "float16" else rowwise(m, r)
                 t = e.t[s.carrier.get(m, m)]
-                if e.type(e.defs[m]) == "float32" and t.dtype == "float16":
+                if wq and e.type(e.defs[m]) == "float32" and t.dtype == "float16":
+                    x = halved(m, r)
+                elif e.type(e.defs[m]) == "float32" and t.dtype == "float16":
                     x = once(("narrow", m, r), lambda: var(f'H.cast({x}, "float16", numeric="qf32_convert")'))
                 if zero and t.pad_i == 0:                          # whole_zero: a row behind the valid ones is replaced by 0 before the store
                     x = once(("zero", m, r), lambda: var(f"H.keep({x}, (({e.p['axes']['i'][0]}) - ({s.row(r)})) * 64, fill=0)"))
@@ -647,6 +715,13 @@ class Code:
             for red, (kind, (_, arg)) in e.red.items():
                 if e.redat[red] == k and kind == "max_j":
                     st[2].extend([f"{red}{s.tag}_{n} = H.max({red}{s.tag}_{n}, {named(arg, u)})" for n, u in enumerate(units)])
+                elif e.redat[red] == k and e.defs[arg][0] == "mulw":
+                    assert order == "R", "R47: the multiply-add takes registers in row order"
+                    for n, r in enumerate(sel):                              # R47: the product goes into the sum without a rounding of its own
+                        a, b = (value(x, r) for x in e.kids(e.defs[arg]))
+                        if tail:                                             # R9: the invalid lanes of both factors become 0 (0 * inf would not be 0)
+                            a, b = (once(("tail", x), lambda x=x: var(f"H.keep({x}, {tail}, fill=0)")) for x in (a, b))
+                        st[2].append(f'{red}{s.tag}_{n} = H.mpyacc({red}{s.tag}_{n}, {a}, {b}, accumulate_dtype="float32")')
                 elif e.redat[red] == k and e.type(e.defs[arg]) == "float32":         # R26 (2026-12-21): a float32 row sum: IEEE float32 adds into a float32 state
                     st[2].extend(f"{red}{s.tag}_{n} = {red}{s.tag}_{n} + {rowwise(arg, r)}" for n, r in enumerate(sel))
                 elif e.redat[red] == k:
@@ -665,6 +740,18 @@ class Code:
                         st[3].extend(f"H.store_vector({t.param}[{s.ixa(s.carrier[m], r, at)}], {stored(m, r)})" for r in (sel if only is None else range(only)))
             for m, t in e.rows.items():
                 if e.at[m] != k:
+                    continue
+                if wq and t.fmt == "tile" and t.dtype == "float16" and e.type(e.defs[m]) == "float32":
+                    base = lambda n: base(e.defs[n[1]]) if n[0] == "ref" and e.two(n) else n
+                    same = [o for o, z in e.rows.items() if z.dtype == "float16" and z.fmt == "row" and base(e.defs[o]) == base(e.defs[m])]
+                    for pr in range(s.B // 2):                       # R50: from the wide state (or float32) straight into the tile; rounded rows that are there anyway are interleaved
+                        q = [wide(("ref", m), r) for r in (2 * pr, 2 * pr + 1)]
+                        to = f"{t.param}[{s.row(2 * pr)}:{s.row(2 * pr)} + 2, {at}]"
+                        if same or q[0][1] != q[1][1]:
+                            x = [halved(m, r) for r in (2 * pr, 2 * pr + 1)]
+                            st[3].append(f"H.tile_store({to}, {once(('zipped', *x), lambda: zipped(*x))}[0:2, :])")
+                        else:
+                            st[3].append(f'H.zip_store({to}, {q[0][0]}, {q[1][0]}, numeric="{"qf32_state" if q[0][1] == "q" else "qf32_convert"}")')
                     continue
                 if t.fmt == "tile" and v["conv"] and pair32 and s.p32(m) and t.dtype == "float16" and e.type(e.defs[m]) == "float32" and e.defs[m][0] == "mul" and not readers(m):
                     for pr in range(s.B // 2):                       # R19: the last product in qf32, both rows rounded once to float16
@@ -692,6 +779,10 @@ class Code:
                         x = var(f'H.cast({x}, "float32")')
                     st[3].append(f"H.store_vector({s.temp(m, r, at)}, {x})" if t.fmt == "tile" else f"H.store_vector({t.param}[{s.ixa(m, r, at)}], {x})")
         s.put(*(l for part in st for l in part))                      # R7: reads, arithmetic, reductions, writes
+
+    def half(s, n):
+        """R25: rounding to float16; a float16 value stays as it is"""
+        return "{}" if n[0] != "half" or s.e.type(n[1]) == "float16" else 'H.cast({}, "float16", numeric="qf32_convert")'
 
     def exp2(s, x, n):
         return f'H.exp2({x}, numeric="{"hvx_f16_neg_fixed" if s.v["exp"] == "neg" else "hvx_f16"}")'
@@ -721,8 +812,16 @@ class Code:
                 src, t = s.whole(n), s.e.type(n)
                 s.pre.append(f"{x} = H.broadcast({src}[{s.qoff} + {u}], \"{t}\", shape=(64,))" if order == "R" else f"{x} = H.broadcast_pair({src}, {s.qoff2} + {u[0]})")
             else:
-                s.pre.append(f"{x} = {s.element(n, u)}")
+                s.pre.append(f"{x} = {s.element(n, u) if order == 'R' else s.pair_lanes(n, u[0])}")
         return s.cast[key]
+
+    def pair_lanes(s, n, pr):
+        """the values of rows 2 pr, 2 pr + 1 of the bundle in the even and the odd lanes (the order of a tile register): the expression on the register of the 64 rows
+        around them (R20), then its lane pair"""
+        assert s.v.get("lanes"), "a per-row value in pair order comes from a register (R20)"
+        old, s.irow = s.irow, {k: s.regs[t.param] for k, t in s.e.t.items() if t.param in s.regs}
+        text, s.irow = s.whole(n), old
+        return f"H.broadcast_pair({text}, ({s.row(2 * pr)}) % 64 // 2)"
 
     def element(s, n, r, width=64):
         """R14 outside a group: a per-row expression of one row on whole registers, every place the same value (R12 widths)"""
@@ -755,7 +854,7 @@ class Code:
             a = [s.element(q, r, width) for q in e.kids(n)]
         assert op != "exp2" or not wide, "exp2 exists for float16 only"
         return {"add": "({} + {})", "sub": "({} - {})", "mul": "({} * {})", "max": "H.max({}, {})", "min": "H.min({}, {})", "exp2": s.exp2("{}", n), "inv": 'H.inverse({}, numeric="hvx_f32")',
-                "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "where": "H.select({} > {}, {}, {})"}[op].format(*a)
+                "wide": "{}", "half": s.half(n), "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "where": "H.select({} > {}, {}, {})"}[op].format(*a)
 
     def clamp16(s, n):
         """R32: (x, lo, hi) when n is the float16 max(min(x, hi), lo) (either operand order) with constant hi, lo, lo <= hi; else None"""
@@ -794,7 +893,7 @@ class Code:
             assert op != "min", "R32: a float16 min only inside a clamp with constant bounds"
             a = [s.whole(x, r) for x in e.kids(n)]
         return {"add": "({} + {})", "sub": "({} - {})", "mul": "({} * {})", "max": "H.max({}, {})", "min": "H.min({}, {})", "exp2": s.exp2("{}", n), "inv": 'H.inverse({}, numeric="hvx_f32")',
-                "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "where": "H.select({} > {}, {}, {})"}[op].format(*a)
+                "wide": "{}", "half": s.half(n), "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "where": "H.select({} > {}, {}, {})"}[op].format(*a)
 
     def assign(s, x, n):
         """x = per-row expression, after the loads that it needs"""
@@ -812,7 +911,13 @@ class Code:
                 s.put(*(f'{x} = H.local_vector_array(shape=(2, 64), dtype="float16")' for x in (z, y)), *(f"H.store_vector({z}[{h}, :64], {a[2 * pr + h]})" for h in (0, 1)),
                       f"H.unzip_rows({y}[0, :], {y}[1, :], {z}[0:2, :])", *(f"w{s.tag}{2 * pr + h} = H.load_vector({y}[{h}, :64])" for h in (0, 1)))
             a = [f"w{s.tag}{r}" for r in range(n)]
-        if kind == "sum_j" and e.type(e.defs[e.red[red][1][1]]) == "float32":        # R26: each row's state through the float32 tree (device fact SUM_F32_FINISH)
+        if kind == "sum_j" and e.defs[e.red[red][1][1]][0] == "mulw":                # R47: four rows at once, the four sums repeat along the register
+            parts = []
+            for i in range(0, n, 4):
+                f = s.new("f")
+                s.put(f"{f} = H.reduce_sum_f32x4({', '.join(a[(i + r) % n] for r in range(4))})")
+                parts.append((f"H.concat(({f}, {f}), axis=0)", i, 4))
+        elif kind == "sum_j" and e.type(e.defs[e.red[red][1][1]]) == "float32":        # R26: each row's state through the float32 tree (device fact SUM_F32_FINISH)
             parts = [(f'H.broadcast(H.reduce_sum({x}, axis=0, numeric="halves_fp32_ascending", keepdims=True), "float32", shape=(64,))', i, 1) for i, x in enumerate(a)]
         elif s.v["tree"]:
             four = lambda i: f"H.{'lane_max_x4' if kind == 'max_j' else 'lane_sum_x4'}({', '.join(a[(i + r) % n] for r in range(4))})"
@@ -846,7 +951,7 @@ class Code:
                 block(f"if {full} >= 64:", [f"=({full} - 64)"])
                 s.put("else:")
                 s.ind += 1
-                s.narrow(sel, only)
+                s.narrow(sel, only, zero)
                 s.ind -= 2
         else:
             block(f"for u in H.serial(full // {U}):" if U > 1 else "for u in H.serial(full):", turns)
@@ -855,11 +960,27 @@ class Code:
             block("if tail > 0:", ["full"], "tail")
         s.out[mark:mark] = ["    " * s.ind + l for l in (*(f"{x} = {t}" for t, x in s.ixs.items()), *s.pre)]
 
-    def narrow(s, sel, only):
+    def narrow(s, sel, only, zero=False):
         """R17: a full length below 64 (32): every value float32 on 32 places, one register.  Legal: maps only, the outputs are float32 rows, the inputs that change
-        along j are float16 tiles (widened in pairs of rows, exact) or float32 rows"""
+        along j are float16 tiles (widened in pairs of rows, exact) or float32 rows.
+        R48 (hand-designed): a float16 tile output that is a copy of a float16 row input (only the format changes): 32 lanes of the two rows of a pair are
+        stored as one half unit of a tile (H.convert_layout of 2 x 32); a row that is not there is the one that the full columns store (0 or the last row)"""
         e, memo, at = s.e, {}, "0:32"
-        assert all(t.fmt == "row" and t.dtype == "float32" for t in e.rows.values()) and not e.red and not e.perrow, "R17: float32 row outputs, maps only"
+        copies = {m for m, t in e.rows.items() if t.fmt == "tile" and t.dtype == "float16" and e.defs[m][0] == "load" and e.t[e.defs[m][1]].fmt == "row" and e.t[e.defs[m][1]].dtype == "float16"}
+        assert all(t.fmt == "row" and t.dtype == "float32" for m, t in e.rows.items() if m not in copies) and not e.red and not e.perrow, "R17: float32 row outputs or copies into tiles, maps only"
+        for m in copies:
+            n, t = e.defs[m][1], e.t[m]
+            for r in range(0, s.B, 2):
+                x = []
+                for h in (r, r + 1):
+                    if only is not None and h >= only and t.pad_i == 0:
+                        x.append('H.broadcast(0.0, "float16", shape=(32,))')
+                        continue
+                    y = f"H.load_vector({e.t[n].param}[{s.ixa(n, h, at)}])"
+                    x.append(f"H.keep({y}, H.max(0, H.min(32, (({e.p['axes']['i'][0]}) - ({s.row(h)})) * 32)), fill=0)" if zero and t.pad_i == 0 else y)
+                w = s.new("w")
+                s.put(f'{w} = H.local_vector_array(shape=(2, 64), dtype="float16")', *(f"H.store_vector({w}[{h}, 0:32], {x[h]})" for h in (0, 1)),
+                      f"H.convert_layout({w}[0:2, 0:32], {t.param}[{s.row(r)}:{s.row(r)} + 2, {at}])")
 
         def once(key, text, pre=None):
             if key not in memo:
@@ -885,14 +1006,17 @@ class Code:
                         return z
                     z = memo[("tile", n[1], r // 2)] = memo.get(("tile", n[1], r // 2)) or pair()
                     return once(("t", n[1], r), f"H.load_vector({z}[{r % 2}, 0:32])")
-                assert t.dtype == "float32", "R17: float16 rows"
-                return once(("l", n[1], r), f"H.load_vector({t.param}[{s.ixa(n[1], r, at)}])")
+                x = f"H.load_vector({t.param}[{s.ixa(n[1], r, at)}])"              # float16 rows (2026-12-22 derive-highlevel): 32 of them, widened (exact)
+                return once(("l", n[1], r), x if t.dtype == "float32" else f'H.cast({x}, "float32")')
+            if op == "wide":                                             # 2026-12-22 derive-highlevel: every value is float32 here already
+                return value(n[1], r)
             assert op in ("add", "sub", "mul", "max"), f"R17: {op}"
             a = [value(x, r) for x in e.kids(n)]
             return once((op, *a), {"add": "{} + {}", "sub": "{} - {}", "mul": "{} * {}", "max": "H.max({}, {})"}[op].format(*a))
         for r in sel if only is None else range(only):
             for m, t in e.rows.items():
-                s.put(f"H.store_vector({t.param}[{s.ixa(m, r, at)}], {value(e.defs[m], r)})")
+                if m not in copies:
+                    s.put(f"H.store_vector({t.param}[{s.ixa(m, r, at)}], {value(e.defs[m], r)})")
 
     def bundle(s, only=None, zero=False):
         zrow = zero
@@ -922,6 +1046,10 @@ class Code:
                 for red, (kind, _) in e.red.items():
                     if e.redat[red] == k:
                         zero = 'H.vector(shape=(64,), dtype="float32", init=0)' if v["tree"] else 'H.vector(shape=(32,), dtype="qf32", init=0)'
+                        if kind == "sum_j" and e.defs[e.red[red][1][1]][0] == "mulw":
+                            zero = 'H.vector(shape=(64,), dtype="float32", init=0, layout="native_pair")'
+                        if kind == "max_j" and e.type(e.red[red][1]) == "float32":      # the accumulators and joint primitives of R9 are float16 registers
+                            raise AssertionError(f"max_j({e.red[red][1][1]}): a float32 row maximum has no rule, take the maximum of a float16 value: max_j(f16(..))")
                         s.put(*(f"{red}{s.tag}_{r} = " + (f'H.broadcast_bits(0x{f16bits(LOWEST):X}, "float16", shape=(64,))' if kind == "max_j" else zero) for r in range(len(sel))))
                 s.loops(k, sel, only, zrow)
                 for red in e.red:
@@ -979,6 +1107,15 @@ class Code:
         z = s.new("z")
         s.put(f'{z} = H.local_vector_array(shape=(2, 64), dtype="float16")', *(f"H.store_vector({z}[{h}, :64], {s.const(0.)})" for h in (0, 1)),
               *(f"H.tile_store({t.param}[{s.row(2 * pr)}:{s.row(2 * pr)} + 2, {at}], {z}[0:2, :])" for pr in range(s.B // 2)))
+
+    def half_zeros(s, t):
+        """R48: the last half unit of a width that is not a multiple of 64, as 0"""
+        full = s.e.p["axes"]["j"][1]
+        if s.e.p["axes"]["j"][2] % 64:
+            s.put(f"if {full} % 64 != 0:")
+            w = s.new("w")
+            s.put(f'    {w} = H.local_vector_array(shape=(2, 64), dtype="float16")', *(f'    H.store_vector({w}[{h}, 0:32], H.broadcast(0.0, "float16", shape=(32,)))' for h in (0, 1)),
+                  *(f"    H.convert_layout({w}[0:2, 0:32], {t.param}[{s.row(r)}:{s.row(r)} + 2, {full} - 32:{full} - 32 + 32])" for r in range(0, s.B, 2)))
 
     def items(s, var, n, first=None):
         """R5"""
@@ -1075,6 +1212,10 @@ class Code:
                 s.put(f"for pr in H.serial(H.ceildiv({rows}, 2) + tid, H.ceildiv({rows}, 32) * 16, nworkers):", f"    for j in H.serial({full} // 64):",
                       f'        {z} = H.local_vector_array(shape=(2, 64), dtype="float16")', *(f"        H.store_vector({z}[{h}, :64], {s.const(0.)})" for h in (0, 1)),
                       f"        H.tile_store({t.param}[2 * pr:2 * pr + 2, j * 64:j * 64 + 64], {z}[0:2, :])")
+                if e.p["axes"]["j"][2] % 64:                                      # R48: the last half unit of the width
+                    s.put(f"    if {full} % 64 != 0:", f'        {z}w = H.local_vector_array(shape=(2, 64), dtype="float16")',
+                          *(f'        H.store_vector({z}w[{h}, 0:32], H.broadcast(0.0, "float16", shape=(32,)))' for h in (0, 1)),
+                          f"        H.convert_layout({z}w[0:2, 0:32], {t.param}[2 * pr:2 * pr + 2, {full} - 32:{full} - 32 + 32])")
 
     def zero_rows(s):
         """R11 pad 0 rows of the default tails (the loop of text()), for a caller that emits the rows loop itself (R24 fusion)"""
@@ -1085,7 +1226,9 @@ class Code:
                 s.put(f"for j in H.serial({full} // 64):")
                 s.ind += 1
                 s.zeros(t, "j * 64:j * 64 + 64")
-                s.ind -= 2
+                s.ind -= 1
+                s.half_zeros(t)
+                s.ind -= 1
 
     def text(s):
         e, p = s.e, s.e.p
@@ -1145,13 +1288,7 @@ class Code:
                     s.bundle(only)
                     s.ind -= 1
             s.ind -= 2 if s.v.get("lanes") or s.rs else 1
-            for t in e.rows.values():
-                if t.pad_i == 0:
-                    s.items("p", f"H.ceildiv({rows}, 32) * {32 // s.B}", f"H.ceildiv({rows}, {s.B})")
-                    s.put(f"for j in H.serial({full} // 64):")
-                    s.ind += 1
-                    s.zeros(t, "j * 64:j * 64 + 64")
-                    s.ind -= 2
+            s.zero_rows()
         return ([f'    {x} = H.broadcast_bits(0x{b:04X}, "float16", shape=(64,))' for b, x in s.consts.items()] +
                 [f'    {x} = H.broadcast({v!r}, "float32", shape=({w},))' for (v, w), x in s.consts32.items()] + ["    " + l for l in s.crow_lines] + s.out)
 
@@ -1160,13 +1297,19 @@ def render(e, v):
     """whole source of a variant, the signature of the specification unchanged.  R18: with optional tensors a second copy for the call without them"""
     p = e.p
     fn, args = re.match(r"def (\w+)\((.*)\):", p["signature"]).groups()
+    if e.own:
+        return e.own.render(p, v)
     if v.get("kind") == "colwise":
         return render_colwise(e, v)
     if v.get("kind") == "transpose":
         return render_transpose(e, v)
-    valid, full, _ = p["axes"]["j"]
+    valid, full, step = p["axes"]["j"]
     copies = [(e, "")] + ([(Eqs(p, absent=True), "_absent")] if e.optional else [])
     text, calls = [], []
+    # the declared multiple of a run-time width is said in the call: the compiler checks that a tile access at `width - 64` starts on a tile
+    said = args
+    if valid == full and full.isidentifier() and step == 32 and any(t.fmt == "tile" for t in e.t.values()):
+        said = re.sub(rf"(?<=, ){full}(?=,|$)", f"{full} // {step} * {step}", args)
     for c, tag in copies:
         div = next((m[1] for t in c.t.values() if t.fmt == "row" and len(t.index) == 1 for m in [re.fullmatch(r"i // (\w+)", t.index[0])] if m), None)      # R13
         sure = min(p["facts"].get(div, 1), v["B"])
@@ -1180,7 +1323,7 @@ def render(e, v):
                 out.append("    " * ind + f"if {div} % {w} == 0:")
             d = ind + (not last)
             call = lambda a, d: "    " * d + f"{fn}{tag}_w{w}({a})"
-            out += ["    " * d + f"if {valid} == {full}:", call(re.sub(rf"\b{valid}\b", full, args), d + 1), "    " * d + "else:", call(args, d + 1)] if valid != full and v["full"] else [call(args, d)]      # R15
+            out += ["    " * d + f"if {valid} == {full}:", call(re.sub(rf"\b{valid}\b", full, args), d + 1), "    " * d + "else:", call(args, d + 1)] if valid != full and v["full"] else [call(said, d)]      # R15
             if not last:
                 out.append("    " * ind + "else:")
                 ind += 1
@@ -1268,7 +1411,7 @@ def render_colwise(e, v):
             return e.t[n[1]].dtype
         if op == "ref":
             return typ(e.defs[n[1]])
-        if op in ("sum_i", "cumsum_i", "exp", "log", "inv"):
+        if op in ("sum_i", "cumsum_i", "exp", "log", "inv", "wide"):
             return "float32"
         if op == "max_i":
             return typ(n[1])
@@ -1363,7 +1506,7 @@ def render_colwise(e, v):
                         w = ty
                         a = [val(x, w) for x in e.kids(n)]
                         text = {"add": "{} + {}", "sub": "{} - {}", "mul": "{} * {}", "max": "H.max({}, {})", "where": "H.select({} > {}, {}, {})",
-                                "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "inv": 'H.inverse({}, numeric="hvx_f32")',
+                                "wide": "{}", "half": 'H.cast({}, "float16", numeric="qf32_convert")', "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "inv": 'H.inverse({}, numeric="hvx_f32")',
                                 "exp2": 'H.exp2({}, numeric="hvx_f16")'}[op].format(*a)
                         r = new("v")
                         q(f"{r} = {text}")
@@ -1438,7 +1581,7 @@ def render_colwise(e, v):
                 else:
                     a = [jval(x, ty) for x in e.kids(n)]
                     text = {"add": "{} + {}", "sub": "{} - {}", "mul": "{} * {}", "max": "H.max({}, {})", "where": "H.select({} > {}, {}, {})",
-                            "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "inv": 'H.inverse({}, numeric="hvx_f32")',
+                            "wide": "{}", "half": 'H.cast({}, "float16", numeric="qf32_convert")', "exp": 'H.exp({}, numeric="hvx_f32")', "log": 'H.log({}, numeric="hvx_f32")', "inv": 'H.inverse({}, numeric="hvx_f32")',
                             "exp2": 'H.exp2({}, numeric="hvx_f16")'}[op].format(*a)
                     r = new("v")
                     put(f"{r} = {text}")

@@ -4,7 +4,7 @@ inputs unchanged) and the same pass rule (ggml NMSE of the operator, LIMIT["gdn_
 
 Block operands: the chunk-64 FP16/FP32 path of the kernel (ops_ref.gdn_prefill_emulate, copied below with the operands of every chunk captured) on
   normal kinds: ops_ref KINDS["gdn_prefill"] (small + a..f x z/n, the core correctness tables), T = 128, HK = 16, HV = 32, value heads 0 and 31;
-  stress kinds: dev-gdn-stress-20261220 tool/stress.py KINDS (14: strong / mixed / overflowing decay, long accumulation, large magnitudes, switching).
+  stress kinds: gdn-stress tool/stress.py KINDS (14: strong / mixed / overflowing decay, long accumulation, large magnitudes, switching).
 Every reference is float64 NumPy from the block's EQUATIONS on the float16 / float32 operands the block receives (not from the generated code).
 Transposes (tr_rt16) are judged exact (bit-equal, places not covered untouched), as the transposes of check_ops."""
 import os
@@ -48,7 +48,7 @@ def chunks(src, kind):
     """per (value head, chunk): the operands of the blocks, as the kernel holds them (ops_ref.gdn_prefill_emulate, the same arithmetic)"""
     if (src, kind) in _memo:
         return _memo[src, kind]
-    cache = Path(os.environ.get("TW_GDN3_CACHE", tempfile.gettempdir())) / f"tw-gdn3-v1-{src}-{kind}.pkl"     # deterministic operands, shared by the processes
+    cache = Path(os.environ.get("TW_GDN3_CACHE", tempfile.gettempdir())) / f"tw-gdn3-v2-{src}-{kind}.pkl"     # deterministic operands, shared by the processes
     if cache.exists():
         _memo[src, kind] = pickle.loads(cache.read_bytes())
         return _memo[src, kind]
@@ -103,7 +103,7 @@ def chunks(src, kind):
             oa = f(aa @ delta)
             for h in HEADS:
                 out.append(dict(h=h, c=c // 64, St=St[h].copy(), lam=lam[h].astype(f32), su=su[h].astype(f16), oi=oi[h].astype(f16), oa=oa[h].astype(f16),
-                                delta=delta[h].astype(f16), dl=dl[h].astype(f16), k=kraw[h].astype(f32), q=qraw[h].astype(f32), lamh=lamh[h].astype(f16), gamma=gamma[h].astype(f16),
+                                delta=delta[h].astype(f16), dl=dl[h].astype(f16), k=kraw[h].astype(f32), q=qraw[h].astype(f32), lamh=lamh[h].astype(f16), gamma=gamma[h].astype(f16), g=g[h].astype(f32), beta=beta[h].astype(f32),
                                 S0=a['S0'][h].astype(f32)))
             St = (St * lam[:, 63][:, None, None] + su).astype(f32)
     _memo[src, kind] = out

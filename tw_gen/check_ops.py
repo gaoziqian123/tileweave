@@ -366,22 +366,6 @@ def gdd_program(problem, text):
 # inputs: ops_ref.gemm_inputs of the operator's kinds (small / real / outl) at the core K, with a small N (the draws depend on the shape, the distributions
 # do not); K = 1000 (not a multiple of 64) in addition for the decode tail.
 GEMM_KINDS = R.KINDS["gemm_prefill"]
-GP_ACT = '''
-
-@H.worker
-def caller(tid, nworkers, xa, xb, K):
-    for t in H.serial(tid, 16, nworkers):
-        gp_act_w1(0, 1, xa[t * 2:t * 2 + 2, :], xb[t * 2:t * 2 + 2, :], K)
-
-
-@H.prim_func
-def program(d: H.Tensor, x: int, y: int, K=2048, workers=6):
-    H.annotate_layout({d: ROW})
-    src = H.alloc_vtcm((32, K), "float16")
-    dst = H.alloc_vtcm((32, K), "float16")
-    H.annotate_layout({src: ROW, dst: H.layout.tile32(zip=2, tile_order="row")})
-    H.work_run(caller, workers, src, dst, K)
-'''
 GP_STAGE = '''
 
 @H.worker
@@ -410,22 +394,11 @@ def program(d: H.Tensor, rows: int, K: int, padded_k=2048, workers=6):
 
 
 def gemm_program(problem, text):
-    return text + dict(gp_act=GP_ACT, gp_stage=GP_STAGE, gd_dot=GD_DOT)[problem]
+    return text + dict(gp_stage=GP_STAGE, gd_dot=GD_DOT)[problem]
 
 
 def gemm_run(problem, so, c):
     limit, worst, bad, calls = LIMIT["gemm"], {}, [], 0
-    if problem == "gp_act":
-        K = c["params"]["K"]
-        r = CH.Run(so, CH.al(64, f32), [f16, f16])
-        for kind in GEMM_KINDS:
-            X = R.gemm_inputs("gemm_prefill", dict(M=32, N=32, K=K), kind)["X"]
-            tag = f"{kind} K {K}"
-            r.b[1][:], r.b[2][:] = X.reshape(-1), np.nan
-            r.call(0, 0, bad, tag, (1,))
-            calls += 1
-            judge(worst, bad, tag, "y", CH.untile(r.b[2], 32, K), X.astype(np.float64), limit)
-        return worst, bad, calls
     if problem == "gp_stage":
         BR, BC = c["params"]["BR"], c["params"]["BC"]
         r = CH.Run(so, CH.al(64, f32), [f16, f32])
@@ -443,8 +416,14 @@ def gemm_run(problem, so, c):
     pk = c["params"]["padded_k"]
     r = CH.Run(so, CH.al(64, f32), [f16, f16, f32])
     for K in c["K"]:
-        for kind in GEMM_KINDS:
-            a = R.gemm_inputs("gemm_decode", dict(N=8, K=K), kind)
+        for kind in (*GEMM_KINDS, "products above 65504"):
+            a = R.gemm_inputs("gemm_decode", dict(N=8, K=K), kind if kind in GEMM_KINDS else GEMM_KINDS[0])
+            if kind not in GEMM_KINDS:                                 # single products of 9e4 .. 2e5 in pairs of opposite sign, a finite sum
+                g = np.random.default_rng(K)
+                x0, w0 = g.uniform(300, 400, K // 2), g.uniform(300, 500, (8, K // 2))
+                X, W = a["X"].copy(), a["W"].copy()
+                X[:K // 2], X[K // 2:K // 2 * 2], W[:, :K // 2], W[:, K // 2:K // 2 * 2] = x0, x0, w0, -w0 * 0.99
+                a = dict(a, X=X, W=W)
             for rows in (8, 3, 1):
                 tag = f"{kind} K {K} rows {rows}"
                 w = np.full((8, pk), np.nan, f16)
@@ -829,10 +808,9 @@ CASES = {
 PROGRAM = {"fad_max": fad_program, "fad_exp": fad_program, "fad_norm": fad_program}
 RUN = {"fad_max": lambda so, c: fad_run("fad_max", so, c), "fad_exp": lambda so, c: fad_run("fad_exp", so, c), "fad_norm": lambda so, c: fad_run("fad_norm", so, c)}
 OPERATOR = {"fad_max": "fa", "fad_exp": "fa", "fad_norm": "fa"}
-CASES["gp_act"] = [dict(params=dict(K=K, workers=w)) for K in (2048, 9728) for w in (1, 6)]
 CASES["gp_stage"] = [dict(params=dict(BR=480, BC=128, workers=w), K=2048, sizes=[(480, 128), (37, 96), (1, 32), (64, 128)]) for w in (1, 6)]
 CASES["gd_dot"] = [dict(params=dict(padded_k=pk, workers=w), K=ks) for pk, ks in ((2048, (2048,)), (9728, (9728,)), (1024, (1000,))) for w in (1, 6)]
-for _k in ("gp_act", "gp_stage", "gd_dot"):
+for _k in ("gp_stage", "gd_dot"):
     PROGRAM[_k] = gemm_program
     RUN[_k] = (lambda k: lambda so, c: gemm_run(k, so, c))(_k)
     OPERATOR[_k] = "gemm"
@@ -843,7 +821,7 @@ for _k in NEW_PROG:
     OPERATOR[_k] = NEW_OP[_k]
 CASES["row_half"] = [dict(params=dict(workers=w), rows=rw, src=sc) for w in (1, 6) for rw, sc in ((128, "kda"), (37, "kda"))]
 # 2026-12-21 derive-allops2: a block shared by two operators is judged per operator, with that operator's inputs and NMSE limit.  Key "<block>@<operator>":
-# the same rendered source, the cases of that operator (audit note 2 of dev-derive-allops-20261221: Mamba2 row_half / gp_stage at the Mamba2 limit 2e-7)
+# the same rendered source, the cases of that operator (audit note 2 of derive-allops: Mamba2 row_half / gp_stage at the Mamba2 limit 2e-7)
 CASES["row_half@mamba2"] = [dict(params=dict(workers=w), rows=64, src="ssd") for w in (1, 6)]
 PROGRAM["row_half@mamba2"], RUN["row_half@mamba2"], OPERATOR["row_half@mamba2"] = PROGRAM["row_half"], (lambda so, c: new_run("row_half", so, c, op="mamba2")), "mamba2"
 CASES["gp_stage@mamba2"] = [dict(params=dict(BR=64, BC=64, workers=w), sizes=[(64, 64)]) for w in (1, 6)]

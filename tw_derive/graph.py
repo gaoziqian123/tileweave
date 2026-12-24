@@ -12,6 +12,7 @@ import struct
 
 import device_hexagon as D
 import facts as F
+import widen as WD
 import layout as LY
 
 is16 = lambda x: math.isinf(x) or struct.unpack("<e", struct.pack("<e", x))[0] == x
@@ -46,6 +47,7 @@ class Graph:
             s.add(a.targets[0].id, s.expr(a.value))
         s.state = dict(p["state"])                                   # old -> new
         s.outs = [n for n in s.t if n in s.defs]
+        WD.rewrite(s.defs, s.typ, {n for n in s.outs if s.t[n].dtype == "float32"}, s.kids)      # R47
         s.written = {s.t[n].param for n in s.outs}
         s.edges = s.build_edges()
 
@@ -272,6 +274,8 @@ class Graph:
             return "float32"
         if k == "half":                                                # 2026-12-21: rounding to float16 written in the equations (device narrow primitive)
             return "float16"
+        if k == "mulw":                                                # R47: product of two float16 values, exact in float32
+            return "float32"
         if k == "wide":                                                # 2026-12-21 derive-allops3: exact widening to float32 written in the equations (R30)
             return "float32"
         ts = [s.typ(x) for x in s.kids(n)]
@@ -397,7 +401,7 @@ class Graph:
             return a[0] + a[1]
         if k == "sub":
             return a[0] - a[1]
-        if k == "mul":
+        if k in ("mul", "mulw"):
             return a[0] * a[1]
         if k == "max":
             return max(a)

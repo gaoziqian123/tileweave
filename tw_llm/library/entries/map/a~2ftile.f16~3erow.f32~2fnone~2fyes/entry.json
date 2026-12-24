@@ -1,9 +1,0 @@
-{
- "address": "map/a/tile.f16>row.f32/none/yes",
- "source": "fa_prefill.convert_out (runs/fill-1/round1/convert_out.py)",
- "price": {
-  "hexagon-v81": {
-   "unpack_row": "vector:store_vtcm"
-  }
- }
-}

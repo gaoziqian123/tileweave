@@ -1,4 +1,4 @@
-"""Copied from the calibration kit (scripts/fit.py); here process_value() is used by tw_llm/single/price.py.
+"""Copied from the calibration kit (scripts/fit.py); here process_value() is used by tw_kernel/single/price.py.
 Calibration data -> coefficients.   usage: fit.py <cal-*.jsonl ...> [--out model/calib-H.json] [--golden model/golden.json]
 Rules: model/analysis-plan.json.  Nothing is ever filled in from another coefficient set: a coefficient that the programs do not determine ends the
 program with exit code 3 and a list, and no coefficient file is written (the report with all points still is, as <out>.report.json)."""

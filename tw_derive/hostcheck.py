@@ -1,5 +1,5 @@
 """Host check of the derived space (tw_gen check_host: gcc, float64 reference, NMSE <= 5e-4, padding / finite rows, races, writes outside, inputs unchanged).
-Fused GDN p3 programs: tw_gen bench_gdn host run (output vs float64, chk 2 and 3).  One subprocess per variant with a time limit (a variant whose HexTile ->
+One subprocess per variant with a time limit (a variant whose HexTile ->
 C or gcc does not finish in the limit is reported 'timeout' and is not legal).
 usage: <venv python> hostcheck.py <tw_gen dir> <sources.json> <out json> [problems..]      (env TW_JOBS, TW_TIMEOUT seconds)
        <venv python> hostcheck.py --one <tw_gen dir> <problem> <source file> <work dir>"""
@@ -21,23 +21,6 @@ def one_variant(tw, problem, src_file, work):
     import check_ops as CO                                                # 2026-12-21: blocks of the other operators (operator input kinds, operator NMSE rule)
     if problem in CO.CASES:
         return CO.check(problem, text)
-    if problem == "gdn_p3_fused":
-        import re
-        import bench_gdn as BG
-        d = Path(work) / "hextile/F_x"
-        d.mkdir(parents=True)
-        body = re.sub(r"@H\.worker\n.*?(?=\n\n|\Z)", "", text + "\n\n", flags=re.S)
-        calls = "        gdn_p3_w1(0, 1, v[s, tid], ks[s, tid], beta[s, tid], vp[s, tid], 64, qk[s, tid], decay[s, tid], at[s, tid])"
-        (d / "kernel.py").write_text(CH.HEAD + body + BG.PROGRAM.replace("@CALLS@", calls))
-        sys.path.insert(0, str(d))
-        import kernel as k
-        k.tw_block_program.compile(output_dir=str(d / "gen"), tensor_specs={kk: dict(shape=list(v), dtype="float32" if kk in "yz" else "float16") for kk, v in BG.SIZES.items()})
-        bad = BG.host(work, ["F_x"])["F_x"]
-        r = dict(ok=not bad, bad=bad[:3], nmse={}, calls=2)
-        if os.environ.get("TW_STRESS"):                                  # derive3 criteria-v4: stress inputs, reported separately (not part of ok)
-            sb = BG.host(work, ["F_x"], "stress")["F_x"]
-            r["stress"] = dict(ok=not sb, bad=sb[:3])
-        return r
     r = dict(ok=True, calls=0, nmse={}, bad=[])
     for k in range(len(CH.CASES[problem])):
         _, _, w, bad, calls = CH.one((problem, "x", text, k))

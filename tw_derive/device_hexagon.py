@@ -93,10 +93,12 @@ PRIM_REGS = {
     "inv": dict(consts=("w7eeeebb3", "w40000000"), temps=3),
     # self_hvx_lane_sum_add_qf32: splat 1.0 (0x3c00), the product pair (2 qf32 registers) transient; state one qf32 register per row
     "sum_j": dict(consts=("h3c00",), temps=2, state=1, format_lost_in_memory=True),   # a stored qf32 register comes back as IEEE bits: wrong
-                                                                                       # sums (dev-block-gen-20261220 phone; spill.py)
+                                                                                       # sums (block-gen phone; spill.py)
     # float32 row sum (2026-12-21): self_hvx_add_f32 into an IEEE float32 state of 64 lanes (two registers per row); a stored IEEE register comes back
     # unchanged, so the state is not bound to registers; finish: one add and the rotate-add tree (no splat constants)
     "sum_j:float32": dict(consts=(), temps=2, state=2),
+    # R47: self_hvx_mpyacc_f32_f16 into a pair of IEEE float32 registers per row (v79 and later: one instruction)
+    "sum_j:mulw": dict(consts=(), temps=0, state=2),
     # self_hvx_exp_f32 (hvx_vector_impl.h, ggml hvx_vec_exp_f32): range reduction + degree-6 polynomial, splats ln2 split, 1/ln2, 6 coefficients,
     # limits; live x, k, r, the polynomial (counted from the header; a ranking input only, the bound binds on qf32 states)
     "exp": dict(consts=("w3fb8aa3b", "w3f317200", "w35bfbe8e", "w3f000000", "w3f800000", "w3e2aaaab", "w3d2aaaab", "w3c088889", "w3ab60b61",
@@ -114,75 +116,14 @@ PRIM_REGS = {
     "narrow": dict(consts=(), temps=2), "uncast": dict(consts=(), temps=2),
 }
 PRIM_REGS_V81 = {"exp2:neg": dict(consts=("h7fff", "h4e40", "h2800", "h03ff", "h3b6a", "hcee3", "h6400", "h1400"), temps=4)}
-# reason (2026-12-21 dev-sched-allops-fix): vector instructions of one 64-lane exp2 evaluation per lowering and architecture, counted in
-# hexagon/library/self/include/self/hvx_vector_impl.h (self_hvx_exp2_f16: clamp, floor, 6-step qf16 Horner, exponent insert = 24) and
-# hvx_exp2_fixed.h (self_hvx_exp2_neg_fixed_f16: on v81 the fixed-point sequence of upstream fa_exp2_neg_f16 = 12; below v81 it IS
-# self_hvx_exp2_f16 on -|x| = 25).  Used by arch_pick.py to choose between two derived variants that differ only in the exp lowering
-# ('a' = numeric hvx_f16, 'n' = hvx_f16_neg_fixed; the 'n' variant exists only when the derivation proved the argument <= 0).
-# reason (2026-12-22 dev-exp2-derive-v79-20261222): v79 "neg" 25 -> 12.  hexagon/library/self/include/self/hvx_exp2_fixed.h now takes the
-# fixed-point sequence for __HVX_ARCH__ >= 79 (merged 2026-12-21, hexagon-build/results/dev-exp2-v79-merge-20261222/REPORT.md): v79 uses the
-# truncating Q6_Vh_equals_Vhf where v81 uses Q6_Vh_equals_Vhf_rnd, one instruction for one, so the count is the v81 one.  (PRIM_REGS
-# "exp2:neg", the register model the derivation uses, still describes the old v79 lowering; not changed here.)
-EXP2_OPS = {"v79": {"any": 24, "neg": 12}, "v81": {"any": 24, "neg": 12}}
-# reason (2026-12-22 dev-exp2-derive-v79-20261222, v79 phone): the v79 toolchain (hexagon-clang 21.0.04, -O2/-O3 with -mllvm
-# -disable-handle-qfp, the FA C-flag rule) miscompiles the qf32 lane-sum states (HexTile lowering rule lane_sum: self_hvx_lane_sum_*_qf32) of
-# a derived block that uses the fixed-point exp2 ('n'): FA decode fad_exp nPb4u1nt_k (dev-allops-fix2-20261222: rows 2/3 of a quad ~2^106,
-# n1_inf NMSE 0.330) and FA prefill softmax kPPb4u1nt (this batch: S960 / S2048 causal NMSE 0.52, dense right).  Same code with lane_sum off
-# (IEEE lane sums) is right on the phone (S960 causal 4.45e-7 = core), and still faster than the 'a' twin (S960 dense 2240 vs 2480 us);
-# v81 runs the same code right (v81 phone derive3).  False = the pick keeps its 'n' twin but is generated with lowering rule lane_sum off
-# (arch_pick.lowering_disable).  Architectures not listed: True (v85 assumed as v81, not measured).
-QF32_LANE_SUM_WITH_FIXED_EXP2 = {"v79": "checked", "v81": True}
-# reason (2026-12-22 dev-fa-gap-v79-20261222, narrowing of the line above; v79 was False): the error is a toolchain error that depends on the
-# whole code shape, not on one source form.  Reproduced on hexagon-sim v79 with the EXACT package objects (sim/unit/run_obj.sh: the two softmax
-# callbacks of the packaged fa_prefill.c.o, buffers in the simulator VTCM): kPPb4u1nt (qf32 lane sums) wrong (S960 causal: the 62 tokens of the
-# first segment whose lane-sum state has lanes that stay exactly zero while all-masked 64-column chunks are added, sum ~2^111; spike inputs
-# wrong in every segment), the phone result; the same C compiled with the inner worker NOT inlined into its callback, or with -O1, is right; the
-# twins kPRb4u1nt / kRPb4u1nt / kRRb4u1nt (same flags, same library) are right, although kRP feeds its lane sums exactly as kPP does (exp2 in
-# pair order, unzip, lane_sum_add_qf32).  "checked" = qf32 lane sums stay on for a pick only if its toolchain check passed on this architecture
-# (QF32_LANE_SUM_CHECKED); any other pick with the fixed-point exp2 gets lowering rule lane_sum off, as before (arch_pick.lowering_disable).
-# The check: every shape of the operator, causal (all-masked chunks) and spike inputs, the exact package compile command, sums against a float64
-# reference (sim/unit/check_sm.py); a phone run confirms the pick.
-QF32_LANE_SUM_CHECKED = {
-    "v79": {
-        "softmax:kPPb4u1nt": False,     # dev-fa-gap-v79 sim/unit (A2 kinds 1, 3) and phone x-t10/x-t11 (dev-exp2-derive-v79)
-        "softmax:kPRb4u1nt": True,      # dev-fa-gap-v79 sim/unit A2 kinds 1, 3
-        "softmax:kRPb4u1nt": True,      # dev-fa-gap-v79 sim/unit A2 kinds 1, 3
-        "softmax:kRRb4u1nt": True,      # dev-fa-gap-v79 sim/unit, all 9 shapes, kinds 1, 3 (chk-r-*)
-        "fad_exp:nPb4u1nt_k": False,    # dev-allops-fix2 sim/unit (rows 2/3 of a quad ~2^106) and phone
-    },
-}
-# Compiler-level trigger (diagnostic, dev-fa-gap-v79 sim/unit/bisect.sh, LLVM -opt-bisect-limit on the package compile of kPPb4u1nt S960): the
-# first pass after which the sums are wrong is the pre-RA "Machine Instruction Scheduler" on the inlined partial-row softmax worker
-# (softmax_worker_<n>_callback); the same compile with -mllvm -enable-misched=false is right.  No source-level form is known that avoids it
-# in general, hence the per-variant check above.
-
-# reason (2026-12-22 dev-fa-gap-v79-20261222, v79 phone, session g-a1): phone price of the derived block variants, i.e. the whole-kernel
-# time with this variant and everything else as the current pick (FA prefill: fa_range plan, layout_q nRb32u1t, layout_v nRb32u1t_z,
-# convert_out nRb2u2twdk), geomean of the lowest process medians (3 processes) over S960 H32 KVH8 (gqa 4: the w4 path), S512 H16 KVH8 and
-# S1024 H12 KVH2 (gqa 2 / 6: the w2 path), dense and causal masks.  Each variant generated with the lowering rules arch_pick.lowering_disable
-# gives it here ("lane_sum": whether the qf32 lane sums were on).  Used by arch_pick.priced_pick; a price measured under another lowering than
-# the one the rules give now is not used.  The earlier pick (kPPb4u1at -> twin kPPb4u1nt) came from v81 / derive3 prices that did not
-# include kRRb4u1nt (unpriced there) and were taken with the 'a' exp2.
-BLOCK_PRICE = {
-    "v79": {
-        "softmax": {
-            "kRRb4u1nt": dict(us=794.0, lane_sum=True),
-            "kRPb4u1nt": dict(us=822.1, lane_sum=True),
-            "kPRb4u1nt": dict(us=925.7, lane_sum=True),
-            "kPPb4u1nt": dict(us=926.6, lane_sum=False),
-        },
-    },
-}
-
-# reason (2026-12-22 dev-gdn-p4-20261222, v79 gp960): a per-row operand read as a SCALAR load from VTCM (H.broadcast(x[i]) of a VTCM
-# row: one scalar load + splat per row) stalls the scalar pipe of the row loop; taken from a vector register lane (R20 'l': the row vector
-# loaded once per 64 rows) or loaded once before the row loop (R36 'h': an operand whose index is the same for every row) it does not.
-# A row operand that is reloaded every row from a buffer the loop also stores to may alias that store for the compiler and keeps the
-# software pipeliner off the loop (gdn_dc: loop0 not pipelined, constants reloaded from the stack; hoisted: pipelined as the hand kernel).
-# Measured (phone, single site in the same program): p4 +586 -> +51 us ('l'), dc +221 -> +17 us ('h').  The register-operand twin computes
-# the same values in the same order (host check per twin), so it is preferred whenever it exists and passed (arch_pick.register_twin).
-# Holds for every HVX architecture of this project (scalar VTCM load latency; v79 measured, v81 / v85 assumed).
-REGISTER_ROW_OPERAND = True
+# reason (2026-12-23 par-20261223/gdnpre, hexagon-sim v79): the row-pair form of a triangular solve (R49, "sums" = "pair") stores qf32 states in memory between
+# the statements of its loops.  Built with -mllvm -disable-handle-qfp it passed the package check; without the option one element of a random solve came out
+# as 4.0 instead of about 0.  The cause is not known, so the form needs the option.  {architecture: {(field of a variant, value): options of hexagon-clang}};
+# read by tw_kernel/derived.py options(): a schedule file that uses such a variant must say in BUILD that its package is compiled so.  v81: no difference seen.
+NEEDS_OPTIONS = {"v79": {("sums", "pair"): ("-disable-handle-qfp",)}}
+# Known besides (2026-12-22 dev-exp2-derive-v79, dev-fa-gap-v79): on v79 with -disable-handle-qfp the pre-RA machine scheduler can break the qf32 lane sums of a block with the
+# fixed-point exp2; which variant is hit depends on the code around it (softmax kPPb4u1nt was, its three twins were not).  No rule over a field of the variant separates them, so
+# there is none here: a variant that computes wrong numbers on the phone is not taken (tw_pick/pick.py), and the whole kernel is checked on the phone again.
 
 # reason: the Hexagon LLVM pre-RA scheduler fills 4-slot VLIW packets by interleaving independent dependence chains; the U*B unit chains of
 # a batch are independent, so they are taken to be at their peak together.  Toolchain behaviour assumed by the device layer, not proven.

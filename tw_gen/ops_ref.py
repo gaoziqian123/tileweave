@@ -1,5 +1,5 @@
-"""COPY (2026-12-21) of hexagon-build/results/dev-fa-v3-20261210/device-batch/tool-src/ref.py (sha256 cccac62a...): input kinds of the core correctness tables, used by check_ops.py.  Unchanged below."""
-"""dev-qfp-fix-full-rerun-20261210: real-magnitude inputs, FP64 oracles, FP16-path emulations and the comparison for
+"""COPY (2026-12-21) of hexagon-build/results/fa-v3/device-batch/tool-src/ref.py (sha256 cccac62a...): input kinds of the core correctness tables, used by check_ops.py.  Unchanged below."""
+"""qfp-fix-full-rerun: real-magnitude inputs, FP64 oracles, FP16-path emulations and the comparison for
 the six compiler_run entries (numpy only; dev host and build host).
 
 Merged from tileweave/heldout/fa_check/fa_ref.py (FA prefill) and tileweave/heldout/fa_dec_gdn_check/ref.py (FA decode,
@@ -117,7 +117,7 @@ def fa_prefill_inputs(sh, kind, seed=SEED):
 
 
 def fa_oracle(a):
-    """FP64 attention by definition (prepare.py's formula, GQA group = H / KVH); -inf mask entries give p = 0."""
+    """FP64 attention by definition (prepare.py's formula, GQA group = H / KVH); -inf mask entries give p = 0, a query row without any key gives 0."""
     q, k, v = (a[x].astype(np.float64) for x in ('Q', 'K', 'V'))
     mask = a['mask'].astype(np.float64)
     dec = q.ndim == 2
@@ -127,9 +127,9 @@ def fa_oracle(a):
     out = np.empty(q.shape)
     for h in range(q.shape[0]):
         s = q[h] @ k[h // g].T / math.sqrt(D) + mask
-        s -= s.max(axis=-1, keepdims=True)
-        p = np.exp(s)
-        p /= p.sum(axis=-1, keepdims=True)
+        top = s.max(axis=-1, keepdims=True)
+        p = np.exp(s - np.where(np.isneginf(top), 0.0, top))
+        p /= np.where(np.isneginf(top), 1.0, p.sum(axis=-1, keepdims=True))
         out[h] = p @ v[h // g]
     return {'output': out[:, 0, :] if dec else out}
 
@@ -434,3 +434,102 @@ def compare(out, ref, atol=ATOL, rtol=RTOL):
                 rms_rel=float(np.sqrt(np.mean(err[fin] ** 2)) / scale) if fin.any() else float('inf'),
                 ref_rms=scale, ref_max=float(np.max(np.abs(ref))),
                 zero_pass_frac=float(np.mean(np.abs(ref) <= lim)))
+
+# ------------------------------------------------------------------------------------------------ the kinds that whole kernels are checked on beside KINDS
+FA_GAP = ('lpad', 'lpadz', 'slide', 'hole', 'norow')
+GEMM_GAP = ('mact', 'prodovf', 'sumovf', 'yovf')
+GDD_GAP = ('s5z', 's5r', 's3n', 's4n', 's7r')
+GAP_SEED = 20261222
+
+
+def fa_gap_visible(S, kind, rng):
+    """visible[query, key]; every rule is causal (key <= query) and hides more; offsets are odd so that no edge is a tile edge."""
+    i = np.arange(S)
+    vis = i[None, :] <= i[:, None]
+    diag = np.eye(S, dtype=bool)
+    if kind in ('lpad', 'lpadz'):
+        P = S // 4 + 5
+        vis[:, :P] = False
+        if kind == 'lpad':
+            vis |= diag
+    elif kind == 'slide':
+        vis &= i[None, :] > i[:, None] - (S // 8 + 3)
+    elif kind == 'hole':
+        vis[:, S // 4 + 3:S // 2 + 7] = False
+        vis[:, rng.random(S) < 0.10] = False
+        vis |= diag
+    elif kind == 'norow':
+        a = S // 3 + 1
+        vis[a:a + S // 3] = False
+        vis[rng.choice(S, 9, replace=False)] = False
+        vis[0] = False
+        vis[S - 1] = False
+    return vis
+
+
+def fa_gap_inputs(sh, kind, seed=GAP_SEED):
+    S, H, KVH = sh['S'], sh['H'], sh['KVH']
+    rng = np.random.default_rng([seed, S, H, KVH, FA_GAP.index(kind)])
+    vis = fa_gap_visible(S, kind, rng)
+    q, k, v = rng.standard_normal((H, S, D)), rng.standard_normal((KVH, S, D)), rng.standard_normal((KVH, S, D))
+    if kind in ('lpad', 'lpadz'):
+        edge = [S // 4 + 4, S // 4 + 5]
+    elif kind == 'hole':
+        edge = [S // 4 + 2, S // 4 + 3, S // 2 + 6, S // 2 + 7]
+    else:
+        edge = []
+    v[:, edge] *= 8.0                                                         # keys on both sides of a mask edge weigh more
+    mask = np.where(vis, np.float16(0), np.float16(-np.inf)).astype(np.float16)
+    return dict(Q=q.astype(np.float16), K=k.astype(np.float16), V=v.astype(np.float16), mask=mask)
+
+
+def gemm_gap_inputs(op, sh, kind, seed=GAP_SEED):
+    M, N, K = sh.get('M', 1), sh['N'], sh['K']
+    rng = np.random.default_rng([seed, M, N, K, GEMM_GAP.index(kind)])
+    x, w = rng.standard_normal((M, K)), rng.standard_normal((N, K)) / math.sqrt(K)
+    ms, ns = rng.choice([-1.0, 1.0], (M, 1)), rng.choice([-1.0, 1.0], (N, 1))
+    lo, hi = rng.permutation(K // 2), K // 2 + rng.permutation(K - K // 2)
+    u = lambda n: rng.uniform(1.0, 1.1, (N, n))
+    if kind == 'mact':                                                        # massive activations, ordinary weights
+        w = rng.standard_normal((N, K)) * 0.02
+        x[:, [lo[0], hi[0]]] = 8000.0 * rng.choice([-1.0, 1.0], (M, 2))
+    elif kind == 'prodovf':                                                   # two pairs: a product of 8e4..8.8e4 (over 65504) and one of -0.8125 times that; the sum of a pair is 1.5e4..1.65e4
+        for a, b in ((lo[0], hi[0]), (hi[1], lo[1])):
+            x[:, [a, b]] = 400.0 * ms
+            t = u(1) * 200.0 * ns
+            w[:, [a]], w[:, [b]] = t, -0.8125 * t
+    elif kind == 'sumovf':                                                    # 4 x +3e4 in the first half of K, 3 x -3e4 in the second
+        x[:, np.r_[lo[:4], hi[:3]]] = 200.0 * ms
+        w[:, lo[:4]], w[:, hi[:3]] = 150.0 * u(4) * ns, -150.0 * u(3) * ns
+    elif kind == 'yovf':                                                      # 4 x +3e4: |y| about 1.26e5
+        x[:, np.r_[lo[:2], hi[:2]]] = 200.0 * ms
+        w[:, np.r_[lo[:2], hi[:2]]] = 150.0 * u(4) * ns
+    x = x if op == 'gemm_prefill' else x[0]
+    return dict(X=x.astype(np.float16), W=w.astype(np.float16))
+
+
+def gdd_gap_inputs(sh, kind):
+    import gdn_stress as ST
+    if kind == 's7r':
+        tm = ST.inputs(1, 's4z', sh['HK'], sh['HV'])
+        tm['S0'] = (1000.0 * np.random.default_rng([GAP_SEED, 7]).standard_normal((sh['HV'], D, D))).astype(np.float32)
+        tm['Q'] = np.clip(tm['Q'], -3.0, 3.0)
+    else:
+        tm = ST.inputs(1, kind, sh['HK'], sh['HV'])
+    return dict(Q=tm['Q'].transpose(1, 0, 2).astype(np.float16), K=tm['K'].transpose(1, 0, 2).astype(np.float16),
+                V=tm['V'].transpose(1, 0, 2).astype(np.float16), gates=tm['gates'].T.astype(np.float16),
+                betas=tm['betas'].T.astype(np.float16), S0=np.ascontiguousarray(tm['S0'].transpose(0, 2, 1)))
+
+
+def every_kind(op): return KINDS[op] + dict(fa_prefill=("n12", "spike3_big", *FA_GAP), gemm_prefill=GEMM_GAP, gemm_decode=GEMM_GAP, gdn_decode=GDD_GAP).get(op, ())
+
+
+def inputs_of(op, sh, kind):
+    """the inputs of a whole kernel, any kind of every_kind(op)"""
+    if op == 'fa_prefill':
+        return fa_gap_inputs(sh, kind) if kind in FA_GAP else fa_prefill_inputs(sh, kind)
+    if op.startswith('gemm'):
+        return (gemm_gap_inputs if kind in GEMM_GAP else gemm_inputs)(op, sh, kind)
+    if op == 'gdn_decode':
+        return gdd_gap_inputs(sh, kind) if kind in GDD_GAP else gdn_decode_inputs(sh, kind)
+    return dict(fa_decode=fa_decode_inputs, gdn_prefill=gdn_prefill_inputs)[op](sh, kind)

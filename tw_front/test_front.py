@@ -1,4 +1,4 @@
-"""Checks of the frontend (run with python -B; works on a copy of tw_derive / tw_gen / tw_front / examples / tests in a temp dir).
+"""Checks of the frontend (run with python -B; works on a copy of tw_derive / tw_gen / tw_front / examples / tests / tw_kernel/steps in a temp dir).
   1. tw_gen/problems.P, built from the @block equations of examples/*.py, == the hand-written problem dicts of tests/golden/problems.json
      (deep equality; the equation text without a trailing newline), and for every problem whose equation text is not identical,
      derive_variants + render of both dicts are identical
@@ -17,7 +17,7 @@ SRC = HERE.parent
 
 def copy_tree():
     tmp = Path(tempfile.mkdtemp(prefix="tw_front_"))
-    for d in ("tw_derive", "tw_gen", "tw_front", "examples", "tests"):
+    for d in ("tw_derive", "tw_gen", "tw_front", "examples", "tests", "tw_kernel/steps"):
         shutil.copytree(SRC / d, tmp / d, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     return tmp
 

@@ -1,4 +1,0 @@
-{"tensors": {"L": {"dtype": "float16", "shape": ["n", "64"]}, "R": {"dtype": "float16", "shape": ["n", "64"]}, "Cc": {"dtype": "float16", "shape": ["n", "64"]}, "res": "float32"},
- "tiles": {"rb": {"name": "BR", "size": 256}, "cb": {"name": "BC", "size": 128}},
- "workers": {"name": "workers", "value": 6}, "binding": "slice",
- "prefetch": {"l_raw": {"distance": 0}, "r_raw": {"distance": 2}, "c_raw": {"distance": 2}}}

@@ -1,7 +1,7 @@
 """The DERIVED variant space as source (2026-12-20 derive3): derive.derive_variants -> legality (weak register bound) -> tw_gen renderer (gen.from_desc,
 gen.render; R24 fused blocks via caller.fused_variants + gen.fuse).  Sources with the same text are one variant (the first name kept, or a name in prefer).
 The only source of in-block variants (2026-12-20: tw_gen's rule enumeration removed; no rule-version comparison any more).
-usage: <tilelang venv python> space.py <tw_gen dir> <out dir> [problem ..]      writes space.json (descriptors, names, render status) and sources.json"""
+usage: <tilelang venv python> space.py <tw_gen dir> <out dir> [problem ..] [a+b=name: two blocks in one row loop ..]      writes space.json (descriptors, names, render status) and sources.json"""
 import hashlib
 import json
 import sys
@@ -76,7 +76,8 @@ if __name__ == "__main__":
     gen, P = load_gen(sys.argv[1])
     outd = Path(sys.argv[2])
     outd.mkdir(parents=True, exist_ok=True)
-    probs = sys.argv[3:] or ["softmax", "layout_q", "layout_v", "convert_out", "norm_out", "gdn_gate", "gdn_decay"]
+    fuse = [x for x in sys.argv[3:] if "+" in x]                          # a+b=name: also the blocks a and b in one row loop, written as name_fused
+    probs = [x for x in sys.argv[3:] if "+" not in x] or sorted(P)
     space, sources = {}, {}
     for k in probs:
         s, refused = block_space(gen, P[k])
@@ -84,11 +85,12 @@ if __name__ == "__main__":
                         names={n: dict(desc={kk: vv for kk, vv in d.items() if kk != "reg_detail"}, variant=v) for n, (d, v, t) in s.items()})
         sources[k] = {n: t for n, (d, v, t) in s.items()}
         print(k, "derived fitting renderable", len(s), "refused", len(refused), flush=True)
-    if {"gdn_gate", "gdn_decay"} <= set(probs):
-        f, refused, why = fused_space(gen, P, ["gdn_gate", "gdn_decay"], "gdn_p3")
-        space["gdn_p3_fused"] = dict(variants=len(f), refused=refused, legality=why or "R24 legal: maps over rows, equal rows, fixed columns, no dependence edge, disjoint buffers (premise)",
+    for x in fuse:
+        names, out = x.split("=")
+        f, refused, why = fused_space(gen, P, names.split("+"), out)
+        space[f"{out}_fused"] = dict(variants=len(f), refused=refused, legality=why or "R24 legal: maps over rows, equal rows, fixed columns, no dependence edge, disjoint buffers (premise)",
                                      names={n: dict(B=c["B"], split=c["split"], rows_tail=c["rows_tail"], variants=vv) for n, (c, vv, t) in f.items()})
-        sources["gdn_p3_fused"] = {n: t for n, (c, vv, t) in f.items()}
-        print("gdn_p3_fused", len(f), "refused", len(refused))
+        sources[f"{out}_fused"] = {n: t for n, (c, vv, t) in f.items()}
+        print(f"{out}_fused", len(f), "refused", len(refused))
     (outd / "space.json").write_text(json.dumps(space, indent=1, default=str) + "\n")
     (outd / "sources.json").write_text(json.dumps(sources) + "\n")

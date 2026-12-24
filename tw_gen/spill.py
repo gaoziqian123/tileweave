@@ -1,7 +1,7 @@
 """Object code of the programs: spill.py <obj dir> <generated C dir> <out json>
  state   registers in the qf32 format that are stored to memory (format lost: wrong sums), from the textual order of definitions within a function
  frame   stack frame of the workers; the queue threads of the runners have 32 KiB
- mixed   the operand mix of the compiler's qfloat fault (pattern of dev-v79-fa-range-20261219/scripts/scan_obj.py)
+ mixed   the operand mix of the compiler's qfloat fault (pattern of v79-fa-range/scripts/scan_obj.py)
  memory  a worker that takes memory from the shared pointer"""
 import json
 import os

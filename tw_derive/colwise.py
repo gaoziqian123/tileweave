@@ -86,7 +86,7 @@ class Col:
             return D.SUM_ACC
         if k == "max_i":
             return s.typ(e[1])
-        if k in ("exp", "log", "inv"):
+        if k in ("exp", "log", "inv", "wide"):
             return "float32"
         if k in ("exp2", "half"):
             return "float16"
