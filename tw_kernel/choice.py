@@ -31,6 +31,16 @@ class ChoiceError(SystemExit):
     pass
 
 
+def example_path(spec):
+    """Resolve a Hexagon CLI argument without converting an explicit path to a bare operator name."""
+    path = Path(spec)
+    if path.parent == Path(".") and not path.is_file():
+        path = ROOT / "examples/hexagon" / f"{path.stem}.py"
+    if path.resolve().parent.parts[-2:] == ("examples", "ascend"):
+        raise ChoiceError(f"{path}: expected a Hexagon example")
+    return path
+
+
 def sha(x): return hashlib.sha256((x if isinstance(x, str) else json.dumps(x, sort_keys=True)).encode()).hexdigest()[:16]
 
 
@@ -250,4 +260,4 @@ def compiled_wrong(example, arch, command):
 
 
 if __name__ == "__main__":                                        # choice.py <example> <architecture>: the options, one per line; for the scripts that make packages
-    print(*options(ROOT / "examples" / f"{Path(sys.argv[1]).stem}.py", sys.argv[2]), sep="\n")
+    print(*options(example_path(sys.argv[1]), sys.argv[2]), sep="\n")

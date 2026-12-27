@@ -465,7 +465,7 @@ def main():
     w, tick, todo = None if o.all else weights(arch), Clock(work / f"times-{arch}.json"), []
     # -- plan, screen
     for e in o.examples:
-        e = Path(e) if Path(e).exists() else ROOT / "examples" / f"{e}.py"
+        e = choice.example_path(e)
         shapes = KN.shapes_of(e) + [dict((k, int(v)) for k, v in (y.split("=") for y in s.split(","))) for s in o.shape or ()]
         name = sha(choice.rules_print(), e.read_text(), KN.F.schedule_of(e).read_text(), shapes, *[(HERE / f).read_text() for f in ("calls.py", "whole.py", "bench.py", "ops.py")])
         todo.append([e, shapes, work / f"plan-{e.stem}-{arch}-{name}.pkl"])

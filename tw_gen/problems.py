@@ -1,6 +1,6 @@
 """Inputs of the generator: equations, formats, lengths, signatures, one problem dict per vector block; gen.py never looks at the name of a problem.
 
-P is built when this module is imported: every @block of examples/*.py (the equations of the operator's vector blocks, written with tw_front/lang.py)
+P is built when this module is imported: every @block of examples/hexagon/*.py (the equations of the operator's vector blocks, written with tw_front/lang.py)
 and of tw_gen/extra_blocks.py (blocks no example program calls) translated by lang.translate.  A block that several examples use (a transpose, a
 layout map) is written in each of them; the translations must agree.
 The key of a problem is the name of its @block function.  The format of a problem dict:
@@ -32,7 +32,7 @@ from problem_types import T  # noqa: E402,F401
 import lang  # noqa: E402
 
 LOG2E = 1.4426950408889634
-EXAMPLES = ROOT / "examples"
+EXAMPLES = ROOT / "examples/hexagon"
 EXTRA = Path(__file__).resolve().parent / "extra_blocks.py"
 
 

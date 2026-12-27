@@ -353,9 +353,11 @@ TABLES = dict(step=step_tables, lag=lambda p, v=None: lag_tables(p), ring=lambda
 
 
 def schedule_of(path):
-    """the tool-side file of a program: schedules/<name> beside it (programs of the tests), else the one here"""
+    """Ascend schedules are local. Hexagon and legacy programs can use the shared schedules."""
     own = Path(path).resolve().parent / "schedules" / Path(path).name
-    return own if own.exists() else HERE / "schedules" / own.name
+    if own.exists() or own.parent.parent.parts[-2:] == ("examples", "ascend"):
+        return own
+    return HERE / "schedules" / own.name
 
 
 def load(spec, kind):

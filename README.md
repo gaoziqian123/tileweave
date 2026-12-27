@@ -20,6 +20,27 @@ path around the compiler.
 
 ![pipeline](docs/pipeline.png)
 
+## Choose a target
+
+The original Hexagon examples live in [examples/hexagon](examples/hexagon).
+[Ascend examples](examples/ascend) share the serial frontend and keep separate
+hardware schedules. Use the host dispatcher from this directory to compare
+the programs or run the existing builders.
+
+```sh
+python3 -B targets.py list
+python3 -B targets.py inspect hexagon gdn_decode
+python3 -B targets.py inspect ascend gdn_decode
+out=$(mktemp -d)
+../tilelang/.venv/bin/python -B targets.py build hexagon gemm_decode "$out/h" --shape 0 --arch v81
+python3 -B targets.py build ascend gemm_decode "$out/a" --extent 4096 --plan-only
+```
+
+See [target modes, matching operators and build options](docs/targets.md).
+These commands run on the host. The results and HexTile walkthrough below
+describe the original Hexagon workflow. Existing `examples/*.py` paths
+still refer to the Hexagon sources.
+
 ## Results
 
 Hexagon v81 phone, same session and inputs as ggml-hexagon (llama.cpp `03ab4fa02`); geometric mean over the shapes, above 1 = TileWeave is
@@ -44,7 +65,7 @@ Reports (in Chinese): [performance, every shape and stress inputs](docs/PERFORMA
 
 | Path | Contents |
 |---|---|
-| `examples/` | **the only description of an operator**: one file each, the serial program and the formulas of its blocks |
+| `examples/hexagon/`, `examples/ascend/` | Serial programs and block definitions for each target |
 | `tw_front/` | reads the example files: `lang.py` (blocks), `serial_lang.py` (serial programs) |
 | `tw_derive/` | derives the code of a block from its equations: laws, layouts, variant space, screening |
 | `tw_gen/` | renders the derived variants to HexTile and checks them on the host against FP64 references |
@@ -57,7 +78,7 @@ Reports (in Chinese): [performance, every shape and stress inputs](docs/PERFORMA
 
 ## Writing an operator
 
-An operator is one file in `examples/` with two parts.  GDN prefill (`examples/gdn_prefill.py`) as an example.
+A Hexagon operator has two parts. The example here is [GDN prefill](examples/hexagon/gdn_prefill.py).
 
 1. The serial program: a plain function of loops and block calls in order, as if every block ran to completion before the next one.  A
    call reads its arguments and writes the names it assigns; `prev(x)` is the value of `x` from the chunk before.  There are two loops:

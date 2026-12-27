@@ -31,8 +31,8 @@ FLAGS = (f"{CPU} -mhmx -fvectorize -G0 -fdata-sections -ffunction-sections -mllv
          f"-ffp-contract=off -DSELF_HMX_SLOTS=32 -I{L} -I{L}/include -w").split()
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": f"{TL}:{TL}/3rdparty/tvm/python", "TVM_LIBRARY_PATH": f"{TL}/build/lib"}
 # inputs and verdict of codegen/case.py and gemm_case.py; C flags of the phone packages of the two kernels
-OPS = {"fa_range": dict(skeleton="../examples/fa_prefill_range.py", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h")]),
-       "gemm": dict(skeleton="../examples/gemm_prefill_packed.py", names=("M", "N", "K"), mod=GEMM, flags=["-Dgemm_prefill_packed=gemm_prefill"])}
+OPS = {"fa_range": dict(skeleton="../examples/hexagon/fa_prefill_range.py", names=("S", "H", "KVH"), mod=FA, flags=["-mllvm", "-disable-handle-qfp", "-include", str(S / "sw_scatter.h")]),
+       "gemm": dict(skeleton="../examples/hexagon/gemm_prefill_packed.py", names=("M", "N", "K"), mod=GEMM, flags=["-Dgemm_prefill_packed=gemm_prefill"])}
 F, L_, M, V, X, O, C = ("fetch_k+fetch_v", "layout_q+fetch_q+layout_k", "multiply_qk", "layout_v", "softmax", "multiply_pv+invert_sums+normalize", "convert_out+write_out")
 RINGS = ["k_raw", "v_raw", "k_tiles", "scores", "v_tiles", "probs+rescale"]
 W_, A, B, Y = "fetch_w", "layout_x", "multiply", "store_y"

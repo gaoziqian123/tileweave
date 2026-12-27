@@ -278,7 +278,7 @@ def check(sk, data):
 
 
 if __name__ == "__main__":
-    sk = C.parse(sys.argv[2] if len(sys.argv) > 2 else C.HERE.parent / "examples/fa_prefill_range.py")
+    sk = C.parse(sys.argv[2] if len(sys.argv) > 2 else C.HERE.parent / "examples/hexagon/fa_prefill_range.py")
     try:
         data = json.loads(Path(sys.argv[1]).read_text())
     except json.JSONDecodeError as x:

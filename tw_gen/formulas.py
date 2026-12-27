@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tw_gen/ref"), str(ROOT / "tw_gen"), str(ROOT / "tw_kernel/steps")]
 from problems import lang  # noqa: E402
 import premises  # noqa: E402
-EX = ROOT / "examples"
+EX = ROOT / "examples/hexagon"
 
 
 F = np.longdouble                # x87: the precision is not needed, its exponent range is (KDA e^-G, G down to about -5000 in the stress inputs)

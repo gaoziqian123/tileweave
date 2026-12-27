@@ -145,7 +145,8 @@ def abi_of(file):
     """the literal BLOCK_ABI of the tool-side file of an example ({}: not an example, or none); literals and dict(..) only"""
     here = Path(file).resolve().parent
     f = next((f for f in (here / "schedules" / Path(file).name, SCHEDULES / Path(file).name) if f.exists()), None)          # beside the file: programs of the tests
-    if f is None or here.name != "examples" and f.parent.parent != here:
+    example = here.name == "examples" or here.parts[-2:] == ("examples", "hexagon")
+    if f is None or not example and f.parent.parent != here:
         return {}
     n = next((n.value for n in ast.parse(f.read_text()).body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "BLOCK_ABI"), None)
     return {} if n is None else eval(compile(ast.Expression(n), str(f), "eval"), {"__builtins__": {}, "dict": dict})
